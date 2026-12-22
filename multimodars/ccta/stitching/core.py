@@ -128,8 +128,10 @@ def stitch_ccta_to_intravascular(
         *tree* was discretized with; needed with *tree*.  The cut side
         branches are moved back along them to the intravascular wall.
     branch_cut_slices : dict of (str, int) to int, optional
-        Contour each side branch is cut at, by ``(vessel, branch_id)``;
-        contour 0 for a branch not listed (default).  Only used with *tree*.
+        Contour each side branch is cut at, by ``(vessel, branch_id)``.  For
+        a branch not listed, the first contour that joins it is taken (see
+        :func:`~multimodars.ccta.stitching.reconnect_side_branches`); the
+        one taken is returned in ``"cut_slices"``.  Only used with *tree*.
     proximal_cut_slice, distal_cut_slice : int, optional
         With *tree*, the distal rim, and the proximal one unless it is the
         ostium, are not conditioned but replaced by a planar cut at a contour
@@ -576,8 +578,8 @@ def stitch_cut_targets(
         and the contour taken without them (``None`` if none has the whole rim
         on the opening's side).  ``"proximal"`` is ``None`` when the proximal
         rim is the ostium, which is not cut.  ``"side_branches"``: the
-        ``(vessel, branch_id)`` keys of *branch_cut_slices* (default contour
-        0).
+        ``(vessel, branch_id)`` keys of *branch_cut_slices* (without a
+        choice the stitch takes the first contour that joins the branch).
 
     Raises
     ------

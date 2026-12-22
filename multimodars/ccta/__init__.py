@@ -343,7 +343,7 @@ def stitch(
         *tree* was discretized with; needed with *tree*.
     branch_cut_slices : dict of (str, int) to int, optional
         Contour each reconnected side branch is cut at, by
-        ``(vessel, branch_id)``; contour 0 for a branch not listed (see
+        ``(vessel, branch_id)``; the first that joins a branch not listed (see
         *cut_slices* of
         :func:`~multimodars.ccta.stitching.reconnect_side_branches`).
     proximal_cut_slice, distal_cut_slice : int, optional

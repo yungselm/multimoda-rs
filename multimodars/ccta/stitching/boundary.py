@@ -279,7 +279,7 @@ def clean_open_boundary(
     faces: np.ndarray,
     vertices: np.ndarray,
     seeds: set[int],
-    target_n: int = 1,
+    target_n: int | None = 1,
     despike_cos: float = 0.0,
     max_rounds: int = 64,
 ) -> tuple[set[int], list[list[int]]]:
@@ -301,8 +301,8 @@ def clean_open_boundary(
     seeds : set[int]
         Vertices known to lie on the rim of interest, so unrelated open
         boundaries (e.g. the aorta inlet) are left alone.
-    target_n : int
-        Number of rings the rim should end up as.
+    target_n : int or None
+        Number of rings the rim should end up as; ``None`` keeps every ring.
     despike_cos : float
         Threshold forwarded to :func:`_despike_ring`.
     max_rounds : int

@@ -57,7 +57,10 @@ from multimodars.ccta.scaling import (
     sync_results_to_mesh,
 )
 from multimodars.ccta.stitching import core as stitching_core
-from multimodars.ccta.stitching import reconnect_side_branches
+from multimodars.ccta.stitching import (
+    reconnect_side_branches,
+    reconnect_side_branches_report,
+)
 from multimodars.ccta.stitching.boundary import (
     _assign_rings_to_ends,
     _blend_half_seams,
@@ -2649,6 +2652,84 @@ class TestRemoveBranch:
         assert results["lca_branches"] == example_labelled["lca_branches"]
         assert cl.branch_ids() == [0, 1, 3]
 
+    @staticmethod
+    def _ring_vessel(fill_hole=True):
+        """A vessel closed into a ring (a torus of radius 10, tube radius 1)
+        whose arc from 60 to 120 degrees is side branch 1: it touches the
+        vessel at both of its ends."""
+        n_major, n_minor = 72, 16
+        u = np.linspace(0.0, 2 * np.pi, n_major, endpoint=False)
+        v = np.linspace(0.0, 2 * np.pi, n_minor, endpoint=False)
+        uu, vv = np.meshgrid(u, v, indexing="ij")
+        verts = np.column_stack(
+            [
+                ((10.0 + np.cos(vv)) * np.cos(uu)).ravel(),
+                ((10.0 + np.cos(vv)) * np.sin(uu)).ravel(),
+                np.sin(vv).ravel(),
+            ]
+        )
+        faces = []
+        for i in range(n_major):
+            for j in range(n_minor):
+                a = i * n_minor + j
+                b = ((i + 1) % n_major) * n_minor + j
+                c = ((i + 1) % n_major) * n_minor + (j + 1) % n_minor
+                d = i * n_minor + (j + 1) % n_minor
+                faces += [[a, b, c], [a, c, d]]
+        mesh = trimesh.Trimesh(verts, np.array(faces), process=False)
+        on_branch = (np.repeat(u, n_minor) > np.pi / 3) & (
+            np.repeat(u, n_minor) < 2 * np.pi / 3
+        )
+        pts = [tuple(p) for p in verts]
+        core = {
+            0: [(10 * np.cos(a), 10 * np.sin(a), 0.0) for a in u if a >= 2 * np.pi / 3],
+            1: [
+                (10 * np.cos(a), 10 * np.sin(a), 0.0)
+                for a in u
+                if np.pi / 3 < a < 2 * np.pi / 3
+            ],
+        }
+
+        def centerline(ids):
+            return SimpleNamespace(
+                points_as_tuples=lambda: [p for k in ids for p in core[k]],
+                branch_ids=lambda: list(ids),
+                branch_parents=lambda: [None, 0],
+                get_branch=lambda k: SimpleNamespace(points_as_tuples=lambda: core[k]),
+                remove_branches=lambda gone: centerline(
+                    [k for k in ids if k not in gone]
+                ),
+            )
+
+        results = {
+            "mesh": mesh,
+            "rca_points": pts,
+            "rca_branches": {
+                0: [p for p, b in zip(pts, on_branch) if not b],
+                1: [p for p, b in zip(pts, on_branch) if b],
+            },
+        }
+        return mm.remove_branch(results, centerline([0, 1]), 1, fill_hole=fill_hole)
+
+    def test_branch_touching_the_mesh_twice_leaves_two_openings(self):
+        results, _ = self._ring_vessel(fill_hole=False)
+        assert len(results["mesh"].outline().entities) == 2
+        assert len(results["boundary_points_1"]) == 16
+        assert len(results["boundary_points_2"]) == 16
+
+    def test_each_opening_closed_on_its_own(self, capsys):
+        results, _ = self._ring_vessel()
+        assert "also left an opening" in capsys.readouterr().out
+        mesh = results["mesh"]
+        assert mesh.is_watertight
+        assert mesh.is_winding_consistent
+        assert len(mesh.split(only_watertight=False)) == 1
+        # No patch spans from one opening to the other (10 mm apart).
+        assert mesh.edges_unique_length.max() < 2.0
+        assert results["boundary_points"] == []
+        verts = {tuple(v) for v in mesh.vertices}
+        assert set(map(tuple, results["rca_branches"][0])) == verts
+
     def test_open_hole_when_not_filled(self, example_centerlines, example_labelled):
         _, rca, _ = example_centerlines
         results, _ = mm.remove_branch(example_labelled, rca, 2, fill_hole=False)
@@ -2867,7 +2948,7 @@ class TestReconnectSideBranches:
 
     R_IV, R_BRANCH = 2.0, 0.8
 
-    def _setup(self, r_branch=R_BRANCH, start=1.0, first_x=2.5, n_branch=24):
+    def _setup(self, r_branch=R_BRANCH, start=1.0, first_x=2.5, n_branch=24, z=5.0):
         iv_v, iv_f = _tube(
             self.R_IV, (0, 0, 0), (0, 0, 1), 10.0, n_around=100, step=1.0
         )
@@ -2880,7 +2961,7 @@ class TestReconnectSideBranches:
 
         br_v, br_f = _tube(
             r_branch,
-            (start, 0, 5.0),
+            (start, 0, z),
             (1, 0, 0),
             7.0,
             n_around=n_branch,
@@ -2897,7 +2978,8 @@ class TestReconnectSideBranches:
             "rca_branches": {0: [tuple(p) for p in body.vertices], 3: branch_pts},
         }
         contours = [
-            _branch_contour(x, r_branch) for x in np.arange(first_x, start + 7.0, 1.0)
+            _branch_contour(x, r_branch, z=z)
+            for x in np.arange(first_x, start + 7.0, 1.0)
         ]
         tree = SimpleNamespace(
             rca={
@@ -2906,7 +2988,7 @@ class TestReconnectSideBranches:
             },
             lca={},
         )
-        centerline = [(x, 0.0, 5.0) for x in np.arange(0.0, start + 7.0, 0.5)]
+        centerline = [(x, 0.0, z) for x in np.arange(0.0, start + 7.0, 0.5)]
         self.centerlines = {"rca": _fake_centerline(centerline)}
         return ccta, iv_mesh, frames, results, tree
 
@@ -2965,12 +3047,68 @@ class TestReconnectSideBranches:
         assert len(merged.outline().entities) == 2
         assert merged.is_winding_consistent
 
-    def test_cut_inside_the_lumen_is_refused(self):
+    def test_chosen_cut_inside_the_lumen_is_refused(self):
         ccta, iv_mesh, frames, results, tree = self._setup(first_x=1.5)
         with pytest.warns(UserWarning, match=r"cut_slices\[\('rca', 3\)\]"):
-            new_ccta, _, patches = self._reconnect(ccta, iv_mesh, frames, results, tree)
+            new_ccta, _, patches = self._reconnect(
+                ccta, iv_mesh, frames, results, tree, cut_slices={("rca", 3): 0}
+            )
         assert patches == []
         assert len(new_ccta.vertices) == len(ccta.vertices)
+
+    def test_first_contour_that_joins_is_taken_without_a_choice(self, capsys):
+        # Contour 0 (x = 1.5) lies inside the lumen, contour 1 (x = 2.5) is clear.
+        ccta, iv_mesh, frames, results, tree = self._setup(first_x=1.5)
+        report = reconnect_side_branches_report(
+            ccta, iv_mesh, frames, results, tree, self.centerlines
+        )
+        assert report.cut_slices == {("rca", 3): 1}
+        assert report.not_reconnected == {}
+        branch = report.ccta_mesh.vertices[
+            np.abs(report.ccta_mesh.vertices[:, 1]) < 5.0
+        ]
+        assert branch[:, 0].min() == pytest.approx(2.5)
+        # A contour that was not taken says nothing.
+        assert "lumen" not in capsys.readouterr().out
+
+    def test_contour_cutting_off_a_child_branch_is_not_taken(self):
+        # Branch 7 grows out of branch 3 between its contours 0 and 1.
+        ccta, iv_mesh, frames, results, tree = self._setup(first_x=1.5)
+        child = [p for p in results["rca_branches"][3] if p[0] < 2.4]
+        assert len(child) >= 20
+        results["rca_branches"][3] = [
+            p for p in results["rca_branches"][3] if p[0] >= 2.4
+        ]
+        results["rca_branches"][7] = child
+        tree.rca[7] = SimpleNamespace(parent=(3, 0), contours=[])
+        with pytest.warns(UserWarning, match="would cut off RCA branch 7"):
+            _, _, patches = self._reconnect(ccta, iv_mesh, frames, results, tree)
+        assert patches == []
+
+    def test_hole_running_past_the_end_is_moved_in(self, capsys):
+        # The branch (radius 0.8) leaves 0.9 mm from the tube's start: its
+        # footprint reaches z = 0.1, into the two rings a hole may not touch.
+        ccta, iv_mesh, frames, results, tree = self._setup(z=0.9)
+        new_ccta, new_iv, patches = self._reconnect(
+            ccta, iv_mesh, frames, results, tree
+        )
+        assert len(patches) == 1
+        assert "past the proximal end" in capsys.readouterr().out
+        kept = {tuple(v) for v in new_iv.vertices}
+        assert all(tuple(v) in kept for v in iv_mesh.vertices[:100])
+        merged = trimesh.util.concatenate([new_ccta, new_iv, *patches])
+        merged.merge_vertices()
+        assert len(merged.outline().entities) == 2
+        assert merged.is_winding_consistent
+
+    def test_branch_leaving_at_the_end_is_left_alone(self):
+        # A footprint from z = 0 to 0.4: its middle lies on the rings at the
+        # tube's start (z = 0 and 0.25), which a hole may not reach.
+        ccta, iv_mesh, frames, results, tree = self._setup(r_branch=0.2, z=0.2)
+        with pytest.warns(UserWarning, match="past the proximal end"):
+            _, new_iv, patches = self._reconnect(ccta, iv_mesh, frames, results, tree)
+        assert patches == []
+        assert new_iv is iv_mesh
 
     def test_hole_matches_the_cut_rim(self):
         ccta, iv_mesh, frames, results, tree = self._setup()
@@ -3423,23 +3561,38 @@ class TestStitchAcrossABifurcation:
         )
         assert targets["proximal"] is None
 
+    def _stitch_with(self, cut, tree, branch_cut_slices):
+        _, geometry, trimmed = cut
+        return mm.stitch_ccta_to_intravascular(
+            geometry,
+            trimmed["mesh"],
+            {k: (list(v) if isinstance(v, list) else v) for k, v in trimmed.items()},
+            prox_start_mode="nearest_iv",
+            proximal_is_ostium=False,
+            tree=tree,
+            centerlines=self.centerlines,
+            branch_cut_slices=branch_cut_slices,
+        )
+
     def test_failed_branch_reported(self, bifurcation_cut, example_tree):
-        side, geometry, trimmed = bifurcation_cut
+        side = bifurcation_cut[0]
+        # Contour 0's plane crosses the rim the removal left on the branch.
         with pytest.warns(UserWarning, match="not reconnected"):
-            stitched = mm.stitch_ccta_to_intravascular(
-                geometry,
-                trimmed["mesh"],
-                {
-                    k: (list(v) if isinstance(v, list) else v)
-                    for k, v in trimmed.items()
-                },
-                prox_start_mode="nearest_iv",
-                proximal_is_ostium=False,
-                tree=example_tree,
-                centerlines=self.centerlines,
+            stitched = self._stitch_with(
+                bifurcation_cut, example_tree, {("rca", side): 0}
             )
         assert ("rca", side) in stitched["not_reconnected"]
         assert ("rca", side) not in stitched["cut_slices"]
+
+    def test_branch_contour_found_without_a_choice(self, bifurcation_cut, example_tree):
+        side = bifurcation_cut[0]
+        stitched = self._stitch_with(bifurcation_cut, example_tree, None)
+        assert stitched["not_reconnected"] == {}
+        assert stitched["cut_slices"][("rca", side)] == 1
+        mesh = stitched["mesh"]
+        assert mesh.is_watertight
+        assert mesh.is_winding_consistent
+        assert len(mesh.split(only_watertight=False)) == 1
 
 
 # ===========================================================================

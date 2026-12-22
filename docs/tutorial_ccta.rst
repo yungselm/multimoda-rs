@@ -717,7 +717,7 @@ T-junctions.
   into the contours of the branch the rim lies on (default: the one nearest the opening, see
   `Clean rims`_).
 - ``branch_cut_slices``: the contour each side branch is cut at, by ``(vessel, branch_id)``
-  (default contour 0).
+  (default: the first contour that joins the branch).
 
 The return value is a new ``results``-like dictionary that additionally contains:
 
@@ -758,7 +758,7 @@ To choose the contours before stitching (e.g. by clicking them in a viewer),
     targets = mm.stitch_cut_targets(aligned.geom_a, updated_results, tree)
     targets["distal"]         # ('rca', 0, 92): branch distal_cut_slice indexes, default contour
     targets["proximal"]       # the same, or None when the proximal rim is the ostium
-    targets["side_branches"]  # [('rca', 3)]: the keys of branch_cut_slices (default contour 0)
+    targets["side_branches"]  # [('rca', 3)]: the keys of branch_cut_slices
 
 After the stitch, ``stitched["cut_slices"]`` holds the contour each end (``"proximal"`` /
 ``"distal"``) and each reconnected side branch (``(vessel, branch_id)``) was cut at, and
@@ -774,10 +774,10 @@ kept out of the two rings of the opening.  Passing the discretized ``tree`` and 
 ``centerlines`` to the stitch joins each such branch to the intravascular wall
 (:func:`multimodars.ccta.stitching.reconnect_side_branches`):
 
-1. The **branch** is cut at the plane of one of its contours: contour 0 unless
-   ``branch_cut_slices`` names another, e.g. ``{("rca", 3): 2}``.  Everything between that plane
-   and the parent vessel is removed, so the branch ends in a clean, flat rim.  The rest of the
-   branch, including branches growing out of it, is kept.
+1. The **branch** is cut at the plane of one of its contours: the first that joins the branch,
+   unless ``branch_cut_slices`` names one, e.g. ``{("rca", 3): 2}``.  Everything between that
+   plane and the parent vessel is removed, so the branch ends in a clean, flat rim.  The rest of
+   the branch, including branches growing out of it, is kept.
 2. The cut **ring is carried back** along the branch's centerline to the branch's first point on
    the parent vessel, as one **layer** per centerline point.  Each layer keeps the ring's shape
    and is turned (by the smallest rotation from the one before) to lie across the centerline
@@ -795,10 +795,19 @@ kept out of the two rings of the opening.  Passing the discretized ``tree`` and 
    of the last layer to its own imprint.  All rings come from the same ring, so they have about
    the same shape, and the strips do not twist.
 
-Contour 0 often lies where the branch still merges into its parent: its plane then crosses the
-rim the removal left on the branch, and the cut fails.  The branch is then left loose with a
-warning naming the key to set, e.g. ``branch_cut_slices[('rca', 3)]``; no other contour is tried.
-The same happens when the cut ring reaches into the intravascular lumen.
+The first contours often lie where the branch still merges into its parent: their plane then
+crosses the rim the removal left on the branch, and the cut fails, or the cut ring reaches into
+the intravascular lumen.  Without a choice the stitch
+therefore tries the contours from the first on (up to 20) and takes the first that joins the
+branch; a contour that would cut off a branch growing out of it ends the search.  A contour
+named in ``branch_cut_slices`` is used as it is: if it fails, the branch is left loose with a
+warning naming the key to set, e.g. ``branch_cut_slices[('rca', 3)]``, and no other is tried.
+
+A branch leaving within a few millimetres of the first or last intravascular frame has a
+footprint running past the end of the intravascular wall.  The hole is then moved in, clear of
+the two rings at that end (ring points that missed the wall are brought to the furthest that met
+it, the rest of that side is squeezed by at most half), and this is printed.  A branch that
+needs more is left loose, with the overrun in the warning.
 
 .. code-block:: python
 

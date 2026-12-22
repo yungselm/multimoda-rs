@@ -3,6 +3,28 @@
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.13.4]
+
+### Changed
+- Side branches without a chosen cut contour (`branch_cut_slices` / `cut_slices`): the stitch no
+  longer cuts at contour 0, which usually still crosses the junction and left the branch loose.
+  The contours are tried from the first on (up to 20) and the first that joins the branch is
+  taken, unless it would cut off a branch growing out of it. A chosen contour is used as before,
+  with no other tried, and a warning is printed when it cuts off a branch growing out of the
+  cut one. The contour taken is in `"cut_slices"`.
+- A side-branch hole running past an end of the intravascular segment (a branch leaving within a
+  few mm of the first or last frame) is moved in instead of leaving the branch loose ("its
+  footprint reaches the end of the intravascular segment"): ring points that missed the wall are
+  brought to the furthest that met it, the rest of that side is squeezed by at most half. The
+  message for a branch that still does not fit names the end and the overrun.
+
+### Fixed
+- `remove_branch`: a branch touching the mesh in two places (a vessel lying against another)
+  leaves two openings. They were joined into one ring and closed with a patch spanning from one
+  to the other (edges of several cm, inconsistent winding, a later stitch turned part of the
+  mesh inside out). Each opening is now closed on its own, with a printed warning.
+  `remove_labeled_points_from_mesh(target_boundaries=None)` keeps every ring as it is.
+
 ## [0.13.3] - 2026-11-16
 
 ### Changed

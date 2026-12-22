@@ -29,7 +29,7 @@ from ._results import (
     vessel_branches,
     vessel_of_centerline,
 )
-from .postprocessing import fill_ring_on_vessel_wall
+from .postprocessing import _closest_on_polyline, fill_ring_on_vessel_wall
 from .stitching.boundary import BOUNDARY_RING_PREFIX, clean_open_boundary
 
 if TYPE_CHECKING:
@@ -95,7 +95,7 @@ def _warn_off_path_attached(
 def remove_labeled_points_from_mesh(
     results: dict,
     region_keys: list[str] | str = "anomalous_points",
-    target_boundaries: int = 1,
+    target_boundaries: int | None = 1,
 ) -> dict:
     """Remove one or more labeled regions of vertices from the mesh.
 
@@ -117,7 +117,8 @@ def remove_labeled_points_from_mesh(
         Number of open-boundary rings the removal is expected to create.
         Removing a single blob leaves one ring (default); removing a region
         that splits the surface (e.g. aorta + intramural wall) can leave two.
-        The rim is cleaned and reduced to this many rings before it is stored.
+        The rim is cleaned and reduced to this many rings before it is stored
+        (surplus rings are joined); ``None`` keeps every ring as it is.
         Rims of branches off the pullback path (``"off_path_points"``) that
         leave the removed region are not counted: they stay as they are, with
         a warning, for the stitch to reconnect.
@@ -421,7 +422,10 @@ def remove_branch(
     fill_hole : bool, optional
         Close the ostium with a patch following the parent vessel's wall
         (default).  With ``False`` the hole stays open and its rim is stored
-        as ``"boundary_points_1"`` / ``"boundary_points"``.
+        as ``"boundary_points_1"`` / ``"boundary_points"``.  A branch that
+        also touches the mesh elsewhere leaves a second opening there
+        (``"boundary_points_2"``), which is closed on its own, on the wall of
+        the nearest remaining branch of the vessel, with a printed warning.
 
     Returns
     -------
@@ -456,37 +460,72 @@ def remove_branch(
     staging_key = "_remove_branch_points"
     staged = dict(results)
     staged[staging_key] = [tuple(mesh.vertices[i]) for i in remove_idx]
-    updated = remove_labeled_points_from_mesh(staged, staging_key, target_boundaries=1)
+    # Every opening as it is: a branch that also touches the mesh elsewhere
+    # (a vessel lying against another) leaves an opening there too, and
+    # joining the two into one ring would span a patch between them.
+    updated = remove_labeled_points_from_mesh(
+        staged, staging_key, target_boundaries=None
+    )
     del updated[staging_key]
     key = branches_key(vessel)
     updated[key] = {k: pts for k, pts in updated[key].items() if k not in removed}
 
-    ring_coords = updated.get(f"{BOUNDARY_RING_PREFIX}1", [])
-    if fill_hole and ring_coords:
-        new_mesh = updated["mesh"]
-        idx = {tuple(v): i for i, v in enumerate(new_mesh.vertices)}
+    rings: list[list[tuple[float, float, float]]] = []
+    while f"{BOUNDARY_RING_PREFIX}{len(rings) + 1}" in updated:
+        rings.append(updated[f"{BOUNDARY_RING_PREFIX}{len(rings) + 1}"])
+    if fill_hole and rings:
         parent = centerline.branch_parents()[branch_id]
         assert parent is not None  # branch_id is a side branch of centerline
-        axis = np.asarray(
-            centerline.get_branch(parent).points_as_tuples(), dtype=np.float64
-        )
-        patched, added = fill_ring_on_vessel_wall(
-            new_mesh, [idx[tuple(c)] for c in ring_coords], axis
-        )
-        updated["mesh"] = patched
+        axes = {
+            k: np.asarray(
+                new_centerline.get_branch(k).points_as_tuples(), dtype=np.float64
+            )
+            for k in new_centerline.branch_ids()
+        }
+        # The ostium is the opening nearest the branch's start, on its parent.
+        start = np.asarray(centerline.get_branch(branch_id).points_as_tuples()[0])
+        centroids = [np.mean(ring, axis=0) for ring in rings]
+        ostium = int(np.argmin([np.linalg.norm(c - start) for c in centroids]))
+        n_added = 0
+        for i, ring_coords in enumerate(rings):
+            if i == ostium:
+                on = parent
+            else:
+                # Elsewhere the patch follows the wall of the nearest branch.
+                on = min(
+                    axes,
+                    key=lambda k: np.linalg.norm(
+                        _closest_on_polyline(centroids[i][None], axes[k])[0]
+                        - centroids[i]
+                    ),
+                )
+                gap = np.linalg.norm(centroids[i] - centroids[ostium])
+                print(
+                    f"Warning: {vessel.upper()} branch {branch_id} also left an "
+                    f"opening of {len(ring_coords)} points {gap:.1f} mm from its "
+                    f"ostium (it touches the mesh there), closed on "
+                    f"{vessel.upper()} branch {on}"
+                )
+            mesh_now = updated["mesh"]
+            idx = {tuple(v): j for j, v in enumerate(mesh_now.vertices)}
+            patched, added = fill_ring_on_vessel_wall(
+                mesh_now, [idx[tuple(c)] for c in ring_coords], axes[on]
+            )
+            updated["mesh"] = patched
 
-        # The patch is part of the parent wall: give it the labels most of the
-        # rim has (e.g. rca_points, the parent's branch, distal_points).
-        ring_set = {tuple(c) for c in ring_coords}
-        added_pts = [tuple(float(x) for x in p) for p in added]
-        for where, pts in point_lists(updated):
-            if is_boundary_key(where[0]):
-                continue
-            if 2 * len(ring_set.intersection(map(tuple, pts))) > len(ring_set):
-                set_point_list(updated, where, pts + added_pts)
-        # The rim is closed now, and keeping it would describe a hole that is gone.
-        _store_boundary_rings(updated, patched.vertices, [])
-        print(f"Closed the ostium with {len(added_pts)} patch vertices")
+            # The patch is part of the wall it closes: give it the labels most
+            # of the rim has (e.g. rca_points, the parent's branch, distal_points).
+            ring_set = {tuple(c) for c in ring_coords}
+            added_pts = [tuple(float(x) for x in p) for p in added]
+            for where, pts in point_lists(updated):
+                if is_boundary_key(where[0]):
+                    continue
+                if 2 * len(ring_set.intersection(map(tuple, pts))) > len(ring_set):
+                    set_point_list(updated, where, pts + added_pts)
+            n_added += len(added_pts)
+        # The rims are closed now, and keeping them would describe holes that are gone.
+        _store_boundary_rings(updated, updated["mesh"].vertices, [])
+        print(f"Closed the ostium with {n_added} patch vertices")
 
     print(f"Removed {vessel.upper()} branch(es) {removed} ({len(remove_idx)} vertices)")
     return updated, new_centerline
