@@ -249,6 +249,40 @@ fn rotate_contour_around_centroid(contour: &mut Contour, angle: f64) {
     }
 }
 
+/// Index of the lumen point the reference point lies behind, seen from the contour's centre.
+/// The reference point's own `point_index` does not say where on the lumen it lies.
+fn reference_index(contour: &Contour, reference_point: &ContourPoint) -> u32 {
+    let n = contour.points.len().max(1) as f64;
+    let (cx, cy) = contour.centroid.map_or_else(
+        || {
+            let sum = contour
+                .points
+                .iter()
+                .fold((0.0, 0.0), |acc, p| (acc.0 + p.x, acc.1 + p.y));
+            (sum.0 / n, sum.1 / n)
+        },
+        |c| (c.0, c.1),
+    );
+    let (dx, dy) = (reference_point.x - cx, reference_point.y - cy);
+    if dx.hypot(dy) < 1e-9 {
+        return reference_point.point_index;
+    }
+    let facing = |p: &ContourPoint| {
+        let (px, py) = (p.x - cx, p.y - cy);
+        let len = px.hypot(py);
+        if len < 1e-12 {
+            -1.0
+        } else {
+            (px * dx + py * dy) / len
+        }
+    };
+    contour
+        .points
+        .iter()
+        .max_by(|a, b| facing(a).total_cmp(&facing(b)))
+        .map_or(reference_point.point_index, |p| p.point_index)
+}
+
 /// Finds the optimal rotation angle by minimizing the distance between the closest opposite point
 /// and the reference coordinate.
 pub fn best_rotation_three_point(
@@ -260,7 +294,7 @@ pub fn best_rotation_three_point(
     angle_step: f64,
     centerline_point: &CenterlinePoint,
 ) -> f64 {
-    let index_reference = reference_point.point_index;
+    let index_reference = reference_index(contour, reference_point);
 
     let [target_main, target_ccw, target_cw]: [Point3<f64>; 3] =
         [main_ref_pt, counterclockwise_ref_pt, clockwise_ref_pt]
@@ -1041,6 +1075,36 @@ mod align_algorithms_tests {
         // With targets matching current positions, best rotation should be near 0
         // Allow some tolerance due to discrete angle steps
         assert!(best_angle.abs() < angle_step + 1e-6);
+    }
+
+    #[test]
+    fn test_reference_index_is_the_lumen_point_behind_the_reference() {
+        // Eight points on the unit circle, point i at i * 45 degrees.
+        let points: Vec<ContourPoint> = (0..8)
+            .map(|i| {
+                let angle = (i as f64) * std::f64::consts::FRAC_PI_4;
+                ContourPoint {
+                    frame_index: 0,
+                    point_index: i as u32,
+                    x: angle.cos(),
+                    y: angle.sin(),
+                    z: 0.0,
+                    aortic: false,
+                }
+            })
+            .collect();
+        let mut contour = create_test_contour(0, 0, points);
+        contour.centroid = Some((0.0, 0.0, 0.0));
+        // Outside the lumen at 90 degrees, with the index every reference point is read with.
+        let reference_point = ContourPoint {
+            frame_index: 0,
+            point_index: 0,
+            x: 0.0,
+            y: 3.0,
+            z: 0.0,
+            aortic: false,
+        };
+        assert_eq!(reference_index(&contour, &reference_point), 2);
     }
 
     /// Five elliptical frames 1 mm apart, reference point on frame 0.

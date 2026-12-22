@@ -112,10 +112,6 @@ fn coronary_references(
             Some((p, slice)) => slices[&p].centroids[slice],
             None => ao_centroid,
         };
-        let up_hint = (first - origin)
-            .try_normalize(1e-12)
-            .unwrap_or(Vector3::z());
-
         // Facing preference: the vessel left behind, back up the parent (a branch leaving at
         // ~90° has the parent's centre straight behind it), then down.
         let mut facing = vec![origin - first];
@@ -124,12 +120,12 @@ fn coronary_references(
         }
         facing.push(-Vector3::z());
 
-        let ostium = ostium_reference(origin, branch, &facing, up_hint);
+        let ostium = ostium_reference(origin, branch, &facing);
         let bifurcations = parents
             .iter()
             .filter_map(|(&child, parent)| match *parent {
                 Some((p, slice)) if p == id => {
-                    bifurcation_reference(origin, branch, slice, &slices[&child], up_hint)
+                    bifurcation_reference(origin, branch, slice, &slices[&child])
                         .map(|r| (child, r))
                 }
                 _ => None,
@@ -215,7 +211,6 @@ fn ostium_reference(
     origin: Vector3<f64>,
     branch: &BranchSlices,
     facing: &[Vector3<f64>],
-    up_hint: Vector3<f64>,
 ) -> Option<ReferenceTriplet> {
     let first = branch.contours.first()?;
     if first.points.len() < 4 {
@@ -242,7 +237,7 @@ fn ostium_reference(
         .map(|(i, _)| i)?;
 
     let main_ref = &first.points[idx];
-    let (cc, cl) = quarter_points(first, idx, centroid, normal, up_hint);
+    let (cc, cl) = quarter_points(first, idx, centroid, normal, -facing);
     Some(ReferenceTriplet {
         main_ref: (main_ref.x, main_ref.y, main_ref.z),
         counter_clock_ref: (cc.x, cc.y, cc.z),
@@ -256,7 +251,6 @@ fn bifurcation_reference(
     branch: &BranchSlices,
     slice: usize,
     child: &BranchSlices,
-    up_hint: Vector3<f64>,
 ) -> Option<ReferenceTriplet> {
     let child_start = *child.centroids.first()?;
     let contour = &branch.contours[slice];
@@ -265,7 +259,11 @@ fn bifurcation_reference(
     }
     let normal = branch_direction(branch, slice, origin);
     let idx = closest_point_index(contour, child_start)?;
-    let (cc, cl) = quarter_points(contour, idx, branch.centroids[slice], normal, up_hint);
+    // The sides are told from where the child leaves, as the ostium's are from what it faces:
+    // told from the aorta, a child leaving away from it had them swapped, and an alignment
+    // onto the triplet came out half a turn off.
+    let centroid = branch.centroids[slice];
+    let (cc, cl) = quarter_points(contour, idx, centroid, normal, centroid - child_start);
     Some(ReferenceTriplet {
         main_ref: (child_start.x, child_start.y, child_start.z),
         counter_clock_ref: (cc.x, cc.y, cc.z),
@@ -274,7 +272,8 @@ fn bifurcation_reference(
 }
 
 /// Orders two points as (counter_clock, clock) viewed proximal → distal: counter_clock is left
-/// of the vessel, i.e. negative along `up × normal` with "up" taken from `up_hint`.
+/// of the vessel, i.e. negative along `up × normal` with "up" taken from `up_hint`, the
+/// direction away from where `main_ref` lies.
 fn assign_cc_clock(
     p1: Vector3<f64>,
     p2: Vector3<f64>,
@@ -406,6 +405,32 @@ mod tests {
         let (cc, cl) = (v(ostium.counter_clock_ref), v(ostium.clock_ref));
         assert!(cc.y.abs() < 0.16 && cl.y.abs() < 0.16);
         assert!((cc - cl).norm() > 3.9);
+    }
+
+    /// Which side of `main_ref` the counterclockwise point lies on, seen along `normal`.
+    fn handedness(centre: Vector3<f64>, normal: Vector3<f64>, t: &ReferenceTriplet) -> f64 {
+        (v(t.counter_clock_ref) - centre).dot(&normal.cross(&(v(t.main_ref) - centre)))
+    }
+
+    #[test]
+    fn test_bifurcation_sides_follow_the_child_like_the_ostium() {
+        // The ostium's main_ref faces the aorta (−y), side branch 1 leaves the other way (+y).
+        // Its triplet still has the side points on the same sides of main_ref as the ostium's,
+        // so a pullback aligned on it is not turned half a turn.
+        let t = tree();
+        let main = &t.lca[&0];
+        let ostium = handedness(
+            Vector3::new(15.0, 0.0, 0.0),
+            Vector3::x(),
+            main.ostium.as_ref().unwrap(),
+        );
+        let side = handedness(
+            Vector3::new(25.0, 0.0, 0.0),
+            Vector3::x(),
+            &main.bifurcations[&1],
+        );
+        assert!(ostium.abs() > 1.0 && side.abs() > 1.0);
+        assert_eq!(ostium.signum(), side.signum());
     }
 
     #[test]

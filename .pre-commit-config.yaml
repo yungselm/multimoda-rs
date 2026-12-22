@@ -17,7 +17,9 @@ repos:
 
       - id: rust-clippy
         name: Rust clippy
-        entry: cargo clippy --all-targets --all-features -- -D warnings
+        # PyO3 needs Python >= 3.9; commits from the IDE run without the venv activated,
+        # so point PyO3 at the project venv when it exists (PYO3_PYTHON overrides).
+        entry: bash -c 'if [ -z "$PYO3_PYTHON" ] && [ -x .venv/bin/python ]; then export PYO3_PYTHON="$PWD/.venv/bin/python"; fi; cargo clippy --all-targets --all-features -- -D warnings'
         language: system
         types: [rust]
         pass_filenames: false

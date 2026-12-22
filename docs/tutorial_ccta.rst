@@ -826,8 +826,11 @@ Branches close together are handled as follows:
 - Two branches that leave side by side can share a stub, and so a single loose piece.  Each is
   cut and joined on its own, and the piece is joined only if all of its branches can be.
   Otherwise all of them stay loose, with a warning naming them.
-- Two holes keep at least one wall vertex between their rims.  A branch whose hole would overlap
-  or touch another's is refused with a warning naming the other branch.
+- Two branches of one loose piece whose holes would overlap (a double branch on one trunk) are
+  joined through one hole: each is carried towards the wall until the two meet, there they run
+  into one trunk ring around both, and the trunk is joined like a single branch.
+- Otherwise two holes keep at least one wall vertex between their rims.  A branch whose hole
+  would overlap or touch another's is refused with a warning naming the other branch.
 - A branch whose bridge would cut through another branch, or through that branch's bridge, is
   refused the same way.  Cutting either branch nearer its parent shortens the bridges.
 

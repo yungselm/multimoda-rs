@@ -3,27 +3,34 @@
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [0.14.0]
+
+### Changed
+- Double side branches (one trunk splitting right outside the wall, holes overlapping) are
+  joined through one shared hole instead of being left loose.
+- Bifurcation reference triplets: side points are ordered by where the child branch leaves, not
+  by the parent direction, which swapped them and started `align_combined` ~180° off.
+- `align_combined` / `align_three_point`: the lumen point behind the reference is matched to
+  `main_ref_pt` (was lumen point 0, giving a 10–45° start offset).
+
+### Fixed
+- Side-branch hole rim cleaning only cuts corners sharper than 60° (was ≤90°, repeatedly), which
+  ate into neighbouring holes or the segment end.
+- A hole lying inside an earlier one named the wrong branch as overlapping.
+
 ## [0.13.4]
 
 ### Changed
-- Side branches without a chosen cut contour (`branch_cut_slices` / `cut_slices`): the stitch no
-  longer cuts at contour 0, which usually still crosses the junction and left the branch loose.
-  The contours are tried from the first on (up to 20) and the first that joins the branch is
-  taken, unless it would cut off a branch growing out of it. A chosen contour is used as before,
-  with no other tried, and a warning is printed when it cuts off a branch growing out of the
-  cut one. The contour taken is in `"cut_slices"`.
-- A side-branch hole running past an end of the intravascular segment (a branch leaving within a
-  few mm of the first or last frame) is moved in instead of leaving the branch loose ("its
-  footprint reaches the end of the intravascular segment"): ring points that missed the wall are
-  brought to the furthest that met it, the rest of that side is squeezed by at most half. The
-  message for a branch that still does not fit names the end and the overrun.
+- Side branches without a chosen cut contour: contours are tried from 0 (up to 20) and the first
+  that joins is taken, unless it cuts off a child branch. A chosen contour is used as is, with a
+  warning if it cuts off a child. The contour taken is reported in `"cut_slices"`.
+- Side-branch holes running past an end of the intravascular segment are moved in instead of
+  leaving the branch loose; the error for branches that still don't fit names end and overrun.
 
 ### Fixed
-- `remove_branch`: a branch touching the mesh in two places (a vessel lying against another)
-  leaves two openings. They were joined into one ring and closed with a patch spanning from one
-  to the other (edges of several cm, inconsistent winding, a later stitch turned part of the
-  mesh inside out). Each opening is now closed on its own, with a printed warning.
-  `remove_labeled_points_from_mesh(target_boundaries=None)` keeps every ring as it is.
+- `remove_branch`: a branch touching the mesh in two places has each opening closed separately
+  (with a warning) instead of one patch spanning both.
+  `remove_labeled_points_from_mesh(target_boundaries=None)` keeps every ring as is.
 
 ## [0.13.3] - 2026-11-16
 
