@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+
 import numpy as np
 
-from ..multimodars import read_centerline_vtp, PyCenterline
-from .._converters import numpy_to_centerline
+from ..multimodars import PyCenterline
+from ..multimodars import load_centerline as _load_centerline
+from ..multimodars import prepare_centerline as _prepare_centerline
 
 
 def load_centerline(
@@ -16,8 +18,8 @@ def load_centerline(
     ----------
     source : PyCenterline, Path, str, or numpy.ndarray
         A ``.vtp`` file path, a CSV file path (comma-delimited, columns
-        x, y, z, ...), an existing ``PyCenterline`` (returned as-is), or an
-        ``(N, 3+)`` array of points.
+        x, y, z), an existing ``PyCenterline`` (returned as-is), or an
+        ``(N, 3)`` array of points.
     name : str
         Label used in log output (e.g. ``"Aorta"``, ``"RCA"``, ``"LCA"``).
 
@@ -27,28 +29,7 @@ def load_centerline(
         The loaded centerline, unprepared - pass it to
         :func:`prepare_centerline` next.
     """
-    if isinstance(source, PyCenterline):
-        cl = source
-        print(f"Using provided {name} centerline: {len(cl.points)} points")
-    elif isinstance(source, np.ndarray):
-        cl = numpy_to_centerline(source)
-        print(f"Using provided {name} centerline: {len(cl.points)} points")
-    elif str(source).lower().endswith(".vtp"):
-        try:
-            cl = read_centerline_vtp(str(source))
-            print(f"Loaded {name} centerline from VTP: {len(cl.points)} points")
-        except Exception as e:
-            print(f"Error reading {name} centerline from {source}: {e}")
-            raise
-    else:
-        try:
-            cl_raw = np.genfromtxt(source, delimiter=",")
-            cl = numpy_to_centerline(cl_raw)
-            print(f"Loaded {name} centerline: {len(cl.points)} points")
-        except Exception as e:
-            print(f"Error reading {name} centerline from {source}: {e}")
-            raise
-    return cl
+    return _load_centerline(source, name)
 
 
 def prepare_centerline(
@@ -110,25 +91,11 @@ def prepare_centerline(
     PyCenterline
         The prepared centerline.
     """
-    if ref_centerline is not None and len(centerline.branch_start_indices) <= 1:
-        cl = centerline.calculate_branches(branch_spacing_tolerance)
-    else:
-        cl = centerline
-
-    cl = cl.remove_branch_overlap()
-
-    if rm_start_mm > 0:
-        cl = cl.trim_start(rm_start_mm)
-
-    if spacing_mm:
-        cl = cl.resample(spacing_mm)
-
-    if ref_centerline is not None:
-        cl = cl.orient_to_reference(ref_centerline)
-    else:
-        cl = cl.orient_by_max_z()
-
-    if smooth_sigma > 0:
-        cl = cl.smooth(smooth_sigma)
-
-    return cl
+    return _prepare_centerline(
+        centerline,
+        ref_centerline,
+        spacing_mm,
+        branch_spacing_tolerance,
+        rm_start_mm,
+        smooth_sigma,
+    )

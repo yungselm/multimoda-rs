@@ -257,6 +257,64 @@ impl Centerline {
         }
     }
 
+    /// A centerline through `points` in the order given, as one branch. Point `i` gets frame
+    /// and point index `i`.
+    ///
+    /// A NaN coordinate is filled in from the valid values of its column: linearly by position
+    /// in the list between two of them, and with the first or last valid value outside them.
+    /// Fails without points, with a column that has no valid value, and with fewer than two
+    /// points.
+    pub fn from_coordinates(points: &[[f64; 3]], aortic: bool) -> Result<Self, String> {
+        if points.is_empty() {
+            return Err("Input array must contain at least one point".to_string());
+        }
+        let mut filled = points.to_vec();
+        for column in 0..3 {
+            let valid: Vec<(usize, f64)> = points
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| !p[column].is_nan())
+                .map(|(i, p)| (i, p[column]))
+                .collect();
+            if valid.is_empty() {
+                return Err(format!(
+                    "All values are NaN for coordinate column {column}; cannot build centerline."
+                ));
+            }
+            if valid.len() == points.len() {
+                continue;
+            }
+            for (i, point) in filled.iter_mut().enumerate() {
+                if point[column].is_nan() {
+                    point[column] = interpolate_at(&valid, i);
+                }
+            }
+        }
+        if filled.len() < 2 {
+            return Err(
+                "Centerline must contain at least two points after cleaning/interpolation."
+                    .to_string(),
+            );
+        }
+        if filled.iter().flatten().any(|v| v.is_nan()) {
+            return Err("NaN coordinate found after interpolation — aborting.".to_string());
+        }
+
+        let contour_points = filled
+            .iter()
+            .enumerate()
+            .map(|(i, &[x, y, z])| ContourPoint {
+                frame_index: i as u32,
+                point_index: i as u32,
+                x,
+                y,
+                z,
+                aortic,
+            })
+            .collect();
+        Ok(Self::from_contour_points(contour_points))
+    }
+
     pub fn get_by_frame(&self, frame_index: u32) -> Option<&CenterlinePoint> {
         self.points
             .iter()
@@ -1248,6 +1306,33 @@ impl Centerline {
     }
 }
 
+/// The value at position `at` on the line through `valid`, pairs of position and value in
+/// ascending position: linear between two of them, the first or last value outside them
+/// (as `numpy.interp` does).
+fn interpolate_at(valid: &[(usize, f64)], at: usize) -> f64 {
+    let next = valid.partition_point(|&(i, _)| i <= at);
+    if next == 0 {
+        return valid[0].1;
+    }
+    let (x0, y0) = valid[next - 1];
+    if next == valid.len() || x0 == at {
+        return y0;
+    }
+    let (x1, y1) = valid[next];
+    let slope = (y1 - y0) / (x1 - x0) as f64;
+    let value = slope * (at - x0) as f64 + y0;
+    if !value.is_nan() {
+        return value;
+    }
+    // An infinite value on one side: try from the other, then a flat stretch.
+    let value = y1 - slope * (x1 - at) as f64;
+    if value.is_nan() && y0 == y1 {
+        y0
+    } else {
+        value
+    }
+}
+
 #[cfg(test)]
 mod centerline_tests {
     use super::*;
@@ -2147,5 +2232,79 @@ mod centerline_tests {
         assert_eq!(cl, before, "split/merge on a removed branch are no-ops");
         assert_eq!(cl.branch_parents()[3], None);
         assert_eq!(cl.branch_ids(), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn test_from_coordinates_numbers_points_and_keeps_coordinates() {
+        let cl = Centerline::from_coordinates(
+            &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 2.0, 0.0]],
+            true,
+        )
+        .unwrap();
+        assert_eq!(cl.branch_start_indices, vec![0]);
+        assert_eq!(cl.points.len(), 3);
+        for (i, p) in cl.points.iter().enumerate() {
+            assert_eq!(p.contour_point.frame_index, i as u32);
+            assert_eq!(p.contour_point.point_index, i as u32);
+            assert!(p.contour_point.aortic);
+            assert_eq!(p.branch_id, 0);
+        }
+        assert_eq!(cl.points[0].tangent, Vector3::x());
+        assert_eq!(cl.points[1].tangent, Vector3::y());
+        assert_eq!(cl.points[2].tangent, Vector3::y());
+    }
+
+    #[test]
+    fn test_from_coordinates_fills_nan_from_its_column() {
+        let nan = f64::NAN;
+        let cl = Centerline::from_coordinates(
+            &[
+                [nan, 0.0, 5.0],
+                [1.0, 0.0, nan],
+                [nan, nan, nan],
+                [nan, nan, 8.0],
+                [4.0, 6.0, nan],
+            ],
+            false,
+        )
+        .unwrap();
+        let coordinates: Vec<[f64; 3]> = cl
+            .points
+            .iter()
+            .map(|p| [p.contour_point.x, p.contour_point.y, p.contour_point.z])
+            .collect();
+        assert_eq!(
+            coordinates,
+            vec![
+                [1.0, 0.0, 5.0],
+                [1.0, 0.0, 6.0],
+                [2.0, 2.0, 7.0],
+                [3.0, 4.0, 8.0],
+                [4.0, 6.0, 8.0],
+            ]
+        );
+    }
+
+    #[test]
+    fn test_from_coordinates_rejects_what_gives_no_centerline() {
+        let nan = f64::NAN;
+        let error = |points: &[[f64; 3]]| Centerline::from_coordinates(points, false).unwrap_err();
+        assert_eq!(error(&[]), "Input array must contain at least one point");
+        assert_eq!(
+            error(&[[0.0, nan, 0.0], [1.0, nan, 0.0]]),
+            "All values are NaN for coordinate column 1; cannot build centerline."
+        );
+        assert_eq!(
+            error(&[[0.0, 0.0, 0.0]]),
+            "Centerline must contain at least two points after cleaning/interpolation."
+        );
+        assert_eq!(
+            error(&[
+                [f64::INFINITY, 0.0, 0.0],
+                [nan, 1.0, 0.0],
+                [f64::NEG_INFINITY, 2.0, 0.0]
+            ]),
+            "NaN coordinate found after interpolation — aborting."
+        );
     }
 }

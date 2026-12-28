@@ -968,9 +968,12 @@ def to_obj(
 
 def read_centerline_vtp(path: str) -> PyCenterline: ...
 def write_centerline_vtp(centerline: PyCenterline, path: str) -> None: ...
+def numpy_to_centerline(
+    arr: np.ndarray | list[list[float]], aortic: bool = ...
+) -> PyCenterline: ...
 
-# Implemented in Python (multimodars.ccta.centerline_prep), re-declared here for
-# discoverability alongside the other centerline loading/prep functions.
+# The computation behind the functions of the same name in
+# multimodars.ccta.centerline_prep.
 def load_centerline(
     source: PyCenterline | Path | str | np.ndarray,
     name: str,
@@ -981,8 +984,8 @@ def load_centerline(
     ----------
     source : PyCenterline, Path, str, or numpy.ndarray
         A ``.vtp`` file path, a CSV file path (comma-delimited, columns
-        x, y, z, ...), an existing ``PyCenterline`` (returned as-is), or an
-        ``(N, 3+)`` array of points.
+        x, y, z), an existing ``PyCenterline`` (returned as-is), or an
+        ``(N, 3)`` array of points.
     name : str
         Label used in log output (e.g. ``"Aorta"``, ``"RCA"``, ``"LCA"``).
 
@@ -1035,7 +1038,7 @@ def prepare_centerline(
         (default) skips resampling.
     branch_spacing_tolerance : float, optional
         Passed to ``calculate_branches`` when branch extraction is needed.
-        Default ``1.0``.
+        Default ``2.0``.
     rm_start_mm : float, optional
         Arc-length in mm to trim from the start of branch 0 (e.g. the aortic
         inlet region). Default ``0.0`` (no trim).
@@ -1130,6 +1133,12 @@ def label_branches(
     centerline: PyCenterline,
     results: dict,
     vessel: str | None = ...,
+    bounding_sphere_radius_mm: float = ...,
+) -> dict: ...
+def label_branches_pair(
+    rca_cl: PyCenterline,
+    lca_cl: PyCenterline,
+    results: dict,
     bounding_sphere_radius_mm: float = ...,
 ) -> dict: ...
 def label_anomalous_region(
@@ -1273,11 +1282,7 @@ def discretize_vessel_tree(
     ao_cl: PyCenterline,
     rca_cl: PyCenterline,
     lca_cl: PyCenterline,
-    mesh_vertices: list[tuple[float, float, float]],
-    mesh_faces: list[list[int]],
-    points_ao: list[tuple[float, float, float]],
-    rca_branches: dict[int, list[tuple[float, float, float]]],
-    lca_branches: dict[int, list[tuple[float, float, float]]],
+    results: dict,
     step_size: float = ...,
     n_points: int = ...,
 ) -> PyDiscretizedVesselTree: ...

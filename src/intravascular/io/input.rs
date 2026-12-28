@@ -614,6 +614,90 @@ pub fn read_centerline_vtp<P: AsRef<Path>>(path: P) -> anyhow::Result<Centerline
     })
 }
 
+/// Why a centerline file could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CenterlineFileError {
+    /// There is no file at this path.
+    NotFound(String),
+    /// A VTP file that does not give a centerline.
+    Vtp(String),
+    /// A text file that does not give a centerline.
+    Text(String),
+}
+
+impl std::fmt::Display for CenterlineFileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound(path) => write!(f, "{path} not found."),
+            Self::Vtp(message) | Self::Text(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for CenterlineFileError {}
+
+/// Reads a centerline from a text file with one point per line, written `x,y,z`.
+///
+/// The file is read the way `numpy.genfromtxt(path, delimiter=",")` reads it: `#` starts a
+/// comment, empty lines are skipped and a value that is not a number counts as missing.
+/// [`Centerline::from_coordinates`] fills in the missing values, so a header line becomes a
+/// copy of the first point. The file needs at least two lines of three values each.
+pub fn read_centerline_csv<P: AsRef<Path>>(path: P) -> Result<Centerline, CenterlineFileError> {
+    let path = path.as_ref();
+    let raw = std::fs::read(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => CenterlineFileError::NotFound(path.display().to_string()),
+        _ => CenterlineFileError::Text(format!("cannot open {path:?}: {e}")),
+    })?;
+    let rows =
+        centerline_rows(&String::from_utf8_lossy(&raw)).map_err(CenterlineFileError::Text)?;
+    Centerline::from_coordinates(&rows, false).map_err(CenterlineFileError::Text)
+}
+
+/// The points of a comma-separated text, NaN where a value is missing or not a number.
+fn centerline_rows(text: &str) -> Result<Vec<[f64; 3]>, String> {
+    const NOT_POINTS: &str = "Input must be a (N,3) array";
+
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let lines = text
+        .split('\n')
+        .map(|line| line.split('#').next().unwrap_or("").trim_matches(' '))
+        .skip_while(|line| line.is_empty());
+
+    // Lines are counted from the first one that holds values, as numpy does in its message.
+    let mut rows: Vec<Vec<f64>> = Vec::new();
+    let mut uneven: Vec<(usize, usize)> = Vec::new();
+    for (i, line) in lines.enumerate() {
+        if line.is_empty() {
+            continue;
+        }
+        let values: Vec<f64> = line
+            .split(',')
+            .map(|value| value.trim().parse().unwrap_or(f64::NAN))
+            .collect();
+        match rows.first() {
+            Some(first) if first.len() != values.len() => uneven.push((i + 1, values.len())),
+            _ => rows.push(values),
+        }
+    }
+
+    if !uneven.is_empty() {
+        let columns = rows.first().map_or(0, Vec::len);
+        let mut message = "Some errors were detected !".to_string();
+        for (line, found) in uneven {
+            message.push_str(&format!(
+                "\n    Line #{line} (got {found} columns instead of {columns})"
+            ));
+        }
+        return Err(message);
+    }
+    if rows.len() < 2 {
+        return Err(NOT_POINTS.to_string());
+    }
+    rows.iter()
+        .map(|row| <[f64; 3]>::try_from(row.as_slice()).map_err(|_| NOT_POINTS.to_string()))
+        .collect()
+}
+
 #[cfg(test)]
 mod input_tests {
     use super::*;
@@ -885,5 +969,58 @@ mod input_tests {
         );
 
         Ok(())
+    }
+
+    #[test]
+    fn test_centerline_rows_reads_like_genfromtxt() {
+        let text = "1,2,3\n\n# a comment\n2,,3\n 3 , 2.5 ,3 # trailing\n4,nope,3\r\n5,4,1e1\n";
+        let rows = centerline_rows(text).unwrap();
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0], [1.0, 2.0, 3.0]);
+        assert!(rows[1][1].is_nan() && rows[3][1].is_nan());
+        assert_eq!(rows[2], [3.0, 2.5, 3.0]);
+        assert_eq!(rows[4], [5.0, 4.0, 10.0]);
+
+        // A header line is a row of missing values.
+        let rows = centerline_rows("x,y,z\n1,2,3\n2,2,3\n").unwrap();
+        assert!(rows[0].iter().all(|v| v.is_nan()));
+        assert_eq!(rows.len(), 3);
+    }
+
+    #[test]
+    fn test_centerline_rows_rejects_what_is_not_a_list_of_points() {
+        let not_points = "Input must be a (N,3) array";
+        assert_eq!(centerline_rows("").unwrap_err(), not_points);
+        assert_eq!(centerline_rows("1,2,3\n").unwrap_err(), not_points);
+        assert_eq!(
+            centerline_rows("1,2,3,4\n2,2,3,4\n").unwrap_err(),
+            not_points
+        );
+        assert_eq!(centerline_rows("1\n2\n3\n").unwrap_err(), not_points);
+        // Counted from the first line with values, empty lines after it included.
+        assert_eq!(
+            centerline_rows("\n# points\n1,2,3\n\n1,2\n1,2,3\n1,2,3,4\n").unwrap_err(),
+            "Some errors were detected !\n    Line #3 (got 2 columns instead of 3)\n    \
+             Line #5 (got 4 columns instead of 3)"
+        );
+    }
+
+    #[test]
+    fn test_read_centerline_csv_example_and_missing_file() {
+        let cl = read_centerline_csv("examples/data/centerline_raw.csv").unwrap();
+        assert_eq!(cl.points.len(), 188);
+        assert_eq!(cl.branch_start_indices, vec![0]);
+        let first = &cl.points[0].contour_point;
+        assert_eq!((first.x, first.y, first.z), (13.0847, -200.3508, 1751.8602));
+        assert!(cl.points.iter().all(|p| !p.contour_point.aortic));
+
+        assert_eq!(
+            read_centerline_csv("examples/data/no_such_file.csv").unwrap_err(),
+            CenterlineFileError::NotFound("examples/data/no_such_file.csv".to_string())
+        );
+        assert_eq!(
+            CenterlineFileError::NotFound("a/b.csv".to_string()).to_string(),
+            "a/b.csv not found."
+        );
     }
 }

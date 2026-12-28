@@ -15,7 +15,11 @@ Covers:
   - mesh_regions: remove_labeled_points_from_mesh, keep_labeled_points_from_mesh,
                remove_branch (with the branch-id bookkeeping it relies on:
                PyCenterline.branch_ids / remove_branches)
-  - discretization_map: discretize_vessel_tree (branches keyed by id)
+  - centerline_prep: load_centerline (files, arrays, given centerlines, what it
+               prints and raises), prepare_centerline (same as its steps by hand)
+  - discretization_map: discretize_vessel_tree (branches keyed by id, what it
+               needs in the results dict, a failing side branch),
+               label_branches_pair
   - stitching.boundary: open_boundary_edges, order_boundary_rings,
                clean_open_boundary, order_points_list, _rotate_to_nearest_iv,
                _fix_ring_direction_by_distance, _prepare_prox_dist_boundary_pts,
@@ -2354,6 +2358,153 @@ def example_centerlines():
     return ao, rca, lca
 
 
+def _centerline_rows(cl):
+    """Everything a centerline holds, to compare two of them exactly."""
+    return list(cl.branch_start_indices), [
+        (
+            p.contour_point.frame_index,
+            p.contour_point.point_index,
+            p.contour_point.x,
+            p.contour_point.y,
+            p.contour_point.z,
+            p.contour_point.aortic,
+            p.branch_id,
+            p.radius,
+            p.tangent,
+        )
+        for p in cl.points
+    ]
+
+
+class TestLoadCenterline:
+    def test_says_what_it_read(self, capsys):
+        if not (_EXAMPLE_DATA / "rca_cl.vtp").exists():
+            pytest.skip("example data not available")
+        vtp = mm.load_centerline(_EXAMPLE_DATA / "rca_cl.vtp", name="RCA")
+        csv = mm.load_centerline(str(_EXAMPLE_DATA / "centerline_raw.csv"), "Aorta")
+        assert capsys.readouterr().out == (
+            f"Loaded RCA centerline from VTP: {len(vtp.points)} points\n"
+            f"Loaded Aorta centerline: {len(csv.points)} points\n"
+        )
+        assert len(vtp.branch_start_indices) > 1
+        assert list(csv.branch_start_indices) == [0]
+        raw = np.genfromtxt(_EXAMPLE_DATA / "centerline_raw.csv", delimiter=",")
+        np.testing.assert_array_equal(np.array(csv.points_as_tuples()), raw)
+
+    def test_given_centerline_is_returned_itself(self, capsys):
+        cl = mm.numpy_to_centerline(np.array([[0.0, 0, 0], [1, 0, 0], [2, 0, 0]]))
+        assert mm.load_centerline(cl, "Given") is cl
+        assert capsys.readouterr().out == "Using provided Given centerline: 3 points\n"
+
+    def test_array_with_missing_values(self, capsys):
+        nan = np.nan
+        arr = np.array([[nan, 0, 5], [1, 0, nan], [nan, nan, nan], [3, 4, 8.0]])
+        cl = mm.load_centerline(arr, "Array")
+        assert capsys.readouterr().out == "Using provided Array centerline: 4 points\n"
+        assert cl.points_as_tuples() == [
+            (1.0, 0.0, 5.0),
+            (1.0, 0.0, 6.0),
+            (2.0, 2.0, 7.0),
+            (3.0, 4.0, 8.0),
+        ]
+        assert [p.contour_point.frame_index for p in cl.points] == [0, 1, 2, 3]
+
+    def test_text_file_is_read_like_genfromtxt(self, tmp_path):
+        path = tmp_path / "points.csv"
+        path.write_text("x,y,z\n1,2,3\n\n# comment\n2,,3\n 3 , 2.5 ,3 # end\n")
+        cl = mm.load_centerline(path, "File")
+        # The header is a row of missing values and takes the first point's.
+        assert cl.points_as_tuples() == [
+            (1.0, 2.0, 3.0),
+            (1.0, 2.0, 3.0),
+            (2.0, 2.25, 3.0),
+            (3.0, 2.5, 3.0),
+        ]
+
+    @pytest.mark.parametrize(
+        "text, message",
+        [
+            ("1,2,3,4\n2,2,3,4\n", r"Input must be a \(N,3\) array"),
+            ("1,2,3\n", r"Input must be a \(N,3\) array"),
+            ("", r"Input must be a \(N,3\) array"),
+            ("1,2,3\n1,2\n", r"Line #2 \(got 2 columns instead of 3\)"),
+            ("1,,3\n2,,3\n", "All values are NaN for coordinate column 1"),
+        ],
+    )
+    def test_text_file_that_holds_no_points(self, tmp_path, capsys, text, message):
+        path = tmp_path / "points.csv"
+        path.write_text(text)
+        with pytest.raises(ValueError, match=message):
+            mm.load_centerline(path, "File")
+        assert capsys.readouterr().out.startswith(
+            f"Error reading File centerline from {path}: "
+        )
+
+    def test_missing_file(self, tmp_path, capsys):
+        path = tmp_path / "nothing.csv"
+        with pytest.raises(FileNotFoundError, match="nothing.csv not found."):
+            mm.load_centerline(path, "Missing")
+        assert capsys.readouterr().out == (
+            f"Error reading Missing centerline from {path}: {path} not found.\n"
+        )
+        with pytest.raises(RuntimeError, match="cannot open"):
+            mm.load_centerline(tmp_path / "nothing.vtp", "Missing")
+        assert "Error reading Missing centerline" in capsys.readouterr().out
+
+
+class TestPrepareCenterline:
+    @pytest.fixture(scope="class")
+    def loaded(self):
+        if not (_EXAMPLE_DATA / "lca_cl.vtp").exists():
+            pytest.skip("example data not available")
+        return {
+            name: mm.load_centerline(str(_EXAMPLE_DATA / name), name)
+            for name in ("ao_cl.vtp", "lca_cl.vtp", "centerline_rca.csv")
+        }
+
+    def test_aorta_is_its_steps_by_hand(self, loaded):
+        ao = loaded["ao_cl.vtp"]
+        prepared = mm.prepare_centerline(ao, spacing_mm=1.0, rm_start_mm=10.0)
+        by_hand = (
+            ao.remove_branch_overlap()
+            .trim_start(10.0)
+            .resample(1.0)
+            .orient_by_max_z()
+            .smooth(2.5)
+        )
+        assert _centerline_rows(prepared) == _centerline_rows(by_hand)
+
+    def test_coronary_is_oriented_to_the_reference(self, loaded):
+        ao = mm.prepare_centerline(loaded["ao_cl.vtp"], spacing_mm=1.0)
+        lca = loaded["lca_cl.vtp"]
+        prepared = mm.prepare_centerline(lca, ao, spacing_mm=0.5, smooth_sigma=0.0)
+        by_hand = lca.remove_branch_overlap().resample(0.5).orient_to_reference(ao)
+        assert _centerline_rows(prepared) == _centerline_rows(by_hand)
+        # The branches of the file are kept, not detected again.
+        assert prepared.branch_ids() == lca.branch_ids()
+
+    def test_branches_are_found_for_a_coronary_without_them(self, loaded):
+        ao = mm.prepare_centerline(loaded["ao_cl.vtp"], spacing_mm=1.0)
+        flat = loaded["centerline_rca.csv"]
+        assert len(flat.branch_start_indices) == 1
+        prepared = mm.prepare_centerline(
+            flat, ref_centerline=ao, branch_spacing_tolerance=1.5, smooth_sigma=0.0
+        )
+        by_hand = (
+            flat.calculate_branches(1.5).remove_branch_overlap().orient_to_reference(ao)
+        )
+        assert _centerline_rows(prepared) == _centerline_rows(by_hand)
+        # Without a reference it is taken for an aorta, which has no branches to find.
+        alone = mm.prepare_centerline(flat, smooth_sigma=0.0)
+        assert len(alone.branch_start_indices) == 1
+
+    def test_input_is_not_changed(self, loaded):
+        ao = loaded["ao_cl.vtp"]
+        before = _centerline_rows(ao)
+        mm.prepare_centerline(ao, spacing_mm=2.0, rm_start_mm=5.0)
+        assert _centerline_rows(ao) == before
+
+
 class TestCenterlineBranchIds:
     def test_remove_branches_keeps_other_ids(self, example_centerlines):
         _, _, lca = example_centerlines
@@ -2443,6 +2594,35 @@ class TestLabelBranches:
         assert results["rca_points"] is rca_points
         assert results["mesh"] is example_labelled["mesh"]
         assert results["note"] == "kept"
+
+    def test_pair_is_both_vessels_labelled_in_turn(
+        self, example_centerlines, example_labelled, capsys
+    ):
+        _, rca, lca = example_centerlines
+        bare = {
+            k: v for k, v in example_labelled.items() if not k.endswith("_branches")
+        }
+        in_turn = labeling_core.label_branches(rca, dict(bare), "rca")
+        in_turn = labeling_core.label_branches(lca, in_turn, "lca")
+        printed_in_turn = capsys.readouterr().out
+
+        results = dict(bare)
+        assert mm.label_branches_pair(rca, lca, results) is results
+        assert capsys.readouterr().out == printed_in_turn
+        assert list(results) == list(in_turn)
+        for key in ("rca_branches", "lca_branches"):
+            assert results[key] == in_turn[key] == example_labelled[key]
+
+    def test_pair_needs_both_vessels(self, example_centerlines, example_labelled):
+        _, rca, lca = example_centerlines
+        results = {
+            k: v
+            for k, v in example_labelled.items()
+            if not k.endswith("_branches") and k != "lca_points"
+        }
+        with pytest.raises(KeyError, match="lca_points"):
+            mm.label_branches_pair(rca, lca, results)
+        assert "rca_branches" not in results
 
     def test_branch_lists_follow_the_mesh_vertices(self, example_labelled):
         order = {tuple(v): i for i, v in enumerate(example_labelled["mesh"].vertices)}
@@ -2778,6 +2958,56 @@ class TestDiscretizedVesselTree:
                 assert branch.ostium is not None
                 for child in branch.bifurcations:
                     assert branches[child].parent[0] == k
+
+    def test_failing_side_branch_is_left_out_with_a_warning(
+        self, example_centerlines, example_labelled
+    ):
+        ao, rca, lca = example_centerlines
+        side = max(example_labelled["lca_branches"])
+        # One vertex selects no face, so this branch cannot be cut.
+        broken = dict(example_labelled)
+        broken["lca_branches"] = {
+            **example_labelled["lca_branches"],
+            side: example_labelled["aorta_points"][:1],
+        }
+        with pytest.warns(UserWarning, match=f"skipping LCA side branch {side}"):
+            tree = mm.discretize_vessel_tree(ao, rca, lca, broken, n_points=50)
+        assert sorted(tree.lca) == [k for k in lca.branch_ids() if k != side]
+        assert sorted(tree.rca) == rca.branch_ids()
+
+        broken["lca_branches"] = {
+            **example_labelled["lca_branches"],
+            0: example_labelled["aorta_points"][:1],
+        }
+        with pytest.raises(ValueError, match="LCA main: region_points"):
+            mm.discretize_vessel_tree(ao, rca, lca, broken, n_points=50)
+
+    def test_what_the_results_must_hold(self, example_centerlines, example_labelled):
+        ao, rca, lca = example_centerlines
+
+        def without(*keys):
+            return {k: v for k, v in example_labelled.items() if k not in keys}
+
+        with pytest.raises(ValueError, match="run label_branches_pair first"):
+            mm.discretize_vessel_tree(ao, rca, lca, without("lca_branches"))
+        for key in ("aorta_points", "rca_removed_points", "mesh"):
+            with pytest.raises(KeyError, match=key):
+                mm.discretize_vessel_tree(ao, rca, lca, without(key))
+        unknown = dict(example_labelled)
+        unknown["rca_branches"] = {
+            **example_labelled["rca_branches"],
+            99: example_labelled["rca_branches"][0],
+        }
+        with pytest.raises(ValueError, match="branch 99 is not in the centerline"):
+            mm.discretize_vessel_tree(ao, rca, lca, unknown)
+        with pytest.raises(ValueError, match="step_size must be a positive number"):
+            mm.discretize_vessel_tree(ao, rca, lca, example_labelled, step_size=0.0)
+
+    def test_results_are_only_read(self, example_centerlines, example_labelled):
+        results = dict(example_labelled)
+        _example_tree(example_centerlines, results)
+        assert list(results) == list(example_labelled)
+        assert all(results[k] is example_labelled[k] for k in results)
 
     def test_branch_edits_are_shared_with_the_tree(
         self, example_centerlines, example_labelled

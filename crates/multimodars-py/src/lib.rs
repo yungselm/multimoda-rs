@@ -39,6 +39,7 @@ fn python_module(_py: Python, m: pyo3::prelude::Bound<'_, PyModule>) -> PyResult
     m.add_function(wrap_pyfunction!(binding::to_obj, m.clone())?)?;
     m.add_function(wrap_pyfunction!(binding::read_centerline_vtp, m.clone())?)?;
     m.add_function(wrap_pyfunction!(binding::write_centerline_vtp, m.clone())?)?;
+    ccta::centerlines::register(&m)?;
     ccta::labeling::register(&m)?;
     ccta::morphing::register(&m)?;
     ccta::discretizing::register(&m)?;

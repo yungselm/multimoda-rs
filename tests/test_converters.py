@@ -108,6 +108,52 @@ def test_to_array_centerline_and_back():
     np.testing.assert_allclose(arr2[:, 1:4], arr[:, 1:4], rtol=1e-6, atol=0)
 
 
+def test_numpy_to_centerline_numbers_points_and_marks_aortic():
+    cl = numpy_to_centerline([[0, 0, 0], [1, 0, 0], [1, 2, 0]], aortic=True)
+    assert [p.contour_point.frame_index for p in cl.points] == [0, 1, 2]
+    assert [p.contour_point.point_index for p in cl.points] == [0, 1, 2]
+    assert all(p.contour_point.aortic for p in cl.points)
+    assert list(cl.branch_start_indices) == [0]
+    assert cl.points[0].tangent == (1.0, 0.0, 0.0)
+    assert cl.points[2].tangent == (0.0, 1.0, 0.0)
+    assert not numpy_to_centerline(np.eye(3)).points[0].contour_point.aortic
+
+
+def test_numpy_to_centerline_fills_missing_values_like_numpy_interp():
+    rng = np.random.default_rng(0)
+    full = rng.normal(size=(30, 3))
+    holes = full.copy()
+    holes[[0, 1, 7, 8, 9, 29], 0] = np.nan
+    holes[[3, 15, 16], 1] = np.nan
+    holes[12] = np.nan
+    expected = holes.copy()
+    idx = np.arange(len(holes))
+    for col in range(3):
+        valid = ~np.isnan(holes[:, col])
+        expected[:, col] = np.interp(idx, idx[valid], holes[valid, col])
+
+    cl = numpy_to_centerline(holes)
+    np.testing.assert_array_equal(np.array(cl.points_as_tuples()), expected)
+
+
+@pytest.mark.parametrize(
+    "arr, message",
+    [
+        (np.zeros((5, 4)), r"Input must be a \(N,3\) array"),
+        (np.zeros(3), r"Input must be a \(N,3\) array"),
+        (np.zeros((0, 3)), "at least one point"),
+        (np.zeros((1, 3)), "at least two points"),
+        (
+            np.array([[0.0, np.nan, 0.0], [1.0, np.nan, 0.0]]),
+            "All values are NaN for coordinate column 1",
+        ),
+    ],
+)
+def test_numpy_to_centerline_rejects_what_gives_no_centerline(arr, message):
+    with pytest.raises(ValueError, match=message):
+        numpy_to_centerline(arr)
+
+
 def test_to_array_and_back_geometry_roundtrip():
     # Create contours with different frame indices to test frame grouping
     c0 = _make_simple_contour(0, n=2, offset=0.0)

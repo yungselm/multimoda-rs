@@ -7,8 +7,9 @@ from ..multimodars import (
 from ..multimodars import (
     discretize_vessel_tree as _discretize_vessel_tree,
 )
-from ._results import vessel_branches
-from .labeling import label_branches as _label_branches
+from ..multimodars import (
+    label_branches_pair as _label_branches_pair,
+)
 
 
 def discretize_vessel_tree(
@@ -59,22 +60,15 @@ def discretize_vessel_tree(
     ValueError
         If the aorta or a main vessel cannot be discretized (see
         :func:`discretize_vessel`), or a labelled branch is not in its
-        centerline. A failing side branch is left out with a warning.
-    """
-    points_ao = results_dict["aorta_points"] + results_dict["rca_removed_points"]
-    mesh = results_dict["mesh"]
+        centerline.
 
+    Warns
+    -----
+    UserWarning
+        For a side branch that cannot be discretized; it is left out.
+    """
     tree = _discretize_vessel_tree(
-        ao_cl,
-        rca_cl,
-        lca_cl,
-        [tuple(v) for v in mesh.vertices.tolist()],
-        mesh.faces.tolist(),
-        points_ao,
-        vessel_branches(results_dict, "rca"),
-        vessel_branches(results_dict, "lca"),
-        step_size=step_size,
-        n_points=n_points,
+        ao_cl, rca_cl, lca_cl, results_dict, step_size=step_size, n_points=n_points
     )
 
     if control_plot:
@@ -125,8 +119,7 @@ def label_branches_pair(
         every branch id of its centerline to its vertices (see
         :func:`~multimodars.label_branches`).
     """
-    results_dict = _label_branches(rca_cl, results_dict, vessel="rca")
-    results_dict = _label_branches(lca_cl, results_dict, vessel="lca")
+    results_dict = _label_branches_pair(rca_cl, lca_cl, results_dict)
 
     if control_plot:
         from .debug_plots import plot_centerline_branches

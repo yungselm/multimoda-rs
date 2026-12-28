@@ -20,9 +20,15 @@ impl<'py> PyReport<'py> {
         Self { py, error: None }
     }
 
-    /// The result of the computation, unless it or one of its messages failed.
+    /// The result of the computation, unless it or one of its messages failed. An error of
+    /// the computation is raised as a `ValueError`.
     pub fn finish<T>(self, result: Result<T, String>) -> PyResult<T> {
-        let value = result.map_err(pyo3::exceptions::PyValueError::new_err)?;
+        self.finish_with(result.map_err(pyo3::exceptions::PyValueError::new_err))
+    }
+
+    /// [`PyReport::finish`] for a computation that says itself which error to raise.
+    pub fn finish_with<T>(self, result: PyResult<T>) -> PyResult<T> {
+        let value = result?;
         match self.error {
             Some(error) => Err(error),
             None => Ok(value),

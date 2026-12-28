@@ -50,6 +50,20 @@ impl SurfaceMesh {
             .iter()
             .map(|v| labelled.contains(&coord_key(v.x, v.y, v.z)))
             .collect();
+        self.faces_with_two(&in_region)
+    }
+
+    /// Faces with at least two of `vertices`, [`SurfaceMesh::region_faces`] for a region given
+    /// by its vertex indices.
+    pub fn vertex_faces(&self, vertices: &[usize]) -> Vec<[usize; 3]> {
+        let mut in_region = vec![false; self.vertices.len()];
+        for &i in vertices {
+            in_region[i] = true;
+        }
+        self.faces_with_two(&in_region)
+    }
+
+    fn faces_with_two(&self, in_region: &[bool]) -> Vec<[usize; 3]> {
         self.faces
             .iter()
             .filter(|f| f.iter().filter(|&&i| in_region[i]).count() >= 2)
@@ -81,6 +95,39 @@ pub fn discretize_vessel_rs(
     step_size: f64,
     n_points: usize,
 ) -> Result<Vec<Contour>, String> {
+    check_input(centerline, branch_id, step_size, n_points)?;
+    let faces = match region_points {
+        Some(points) => Cow::Owned(labelled_faces(mesh.region_faces(points), points.len())?),
+        None => Cow::Borrowed(&mesh.faces),
+    };
+    Ok(cut_faces(
+        centerline, mesh, &faces, branch_id, step_size, n_points,
+    ))
+}
+
+/// [`discretize_vessel_rs`] for a region given by its vertex indices, as a
+/// [`LabeledMesh`](super::labeled_mesh::LabeledMesh) holds it.
+pub fn discretize_vessel_vertices(
+    centerline: &Centerline,
+    mesh: &SurfaceMesh,
+    vertices: &[usize],
+    branch_id: u32,
+    step_size: f64,
+    n_points: usize,
+) -> Result<Vec<Contour>, String> {
+    check_input(centerline, branch_id, step_size, n_points)?;
+    let faces = labelled_faces(mesh.vertex_faces(vertices), vertices.len())?;
+    Ok(cut_faces(
+        centerline, mesh, &faces, branch_id, step_size, n_points,
+    ))
+}
+
+fn check_input(
+    centerline: &Centerline,
+    branch_id: u32,
+    step_size: f64,
+    n_points: usize,
+) -> Result<(), String> {
     if !(step_size.is_finite() && step_size > 0.0) {
         return Err(format!(
             "step_size must be a positive number, got {step_size}"
@@ -92,30 +139,38 @@ pub fn discretize_vessel_rs(
     if !centerline.points.iter().any(|p| p.branch_id == branch_id) {
         return Err(format!("centerline has no branch {branch_id}"));
     }
-    let faces = match region_points {
-        Some(points) => {
-            let faces = mesh.region_faces(points);
-            if faces.is_empty() {
-                return Err(format!(
-                    "region_points ({} points) select no mesh faces, are the labels from this mesh?",
-                    points.len()
-                ));
-            }
-            Cow::Owned(faces)
-        }
-        None => Cow::Borrowed(&mesh.faces),
-    };
+    Ok(())
+}
 
+/// The faces of a label of `n_labelled` vertices, which must be some.
+fn labelled_faces(faces: Vec<[usize; 3]>, n_labelled: usize) -> Result<Vec<[usize; 3]>, String> {
+    if faces.is_empty() {
+        return Err(format!(
+            "region_points ({n_labelled} points) select no mesh faces, are the labels from this mesh?"
+        ));
+    }
+    Ok(faces)
+}
+
+fn cut_faces(
+    centerline: &Centerline,
+    mesh: &SurfaceMesh,
+    faces: &[[usize; 3]],
+    branch_id: u32,
+    step_size: f64,
+    n_points: usize,
+) -> Vec<Contour> {
     let anchors = anchors::branch_anchors(centerline, branch_id, step_size);
-    let raw = slicing::slice_mesh(&anchors, &mesh.vertices, &faces);
-    Ok(resampling::create_uniform_contours(raw, n_points))
+    let raw = slicing::slice_mesh(&anchors, &mesh.vertices, faces);
+    resampling::create_uniform_contours(raw, n_points)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::native::{CenterlinePoint, ContourPoint, DiscretizedVesselTree};
-    use std::collections::BTreeMap;
+    use crate::ccta::labeled_mesh::{region, LabeledMesh, Vessel};
+    use crate::report::Collected;
+    use crate::types::native::{CenterlinePoint, ContourPoint};
     use std::f64::consts::TAU;
 
     fn z_centerline(n: usize) -> Centerline {
@@ -248,39 +303,120 @@ mod tests {
     }
 
     #[test]
-    fn test_tree_skips_failing_side_branch_but_not_main() {
+    fn test_vertex_region_cuts_like_the_same_region_by_coordinates() {
         let (vertices, faces) = tube_mesh(30);
+        let region: Vec<usize> = (0..vertices.len())
+            .filter(|&i| vertices[i].2 <= 3.0)
+            .collect();
+        let points: Vec<Coords3> = region.iter().map(|&i| vertices[i]).collect();
         let mesh = SurfaceMesh::new(&vertices, faces).unwrap();
+        assert_eq!(mesh.vertex_faces(&region), mesh.region_faces(&points));
+
+        let cl = z_centerline(7);
+        let by_vertex = discretize_vessel_vertices(&cl, &mesh, &region, 0, 1.0, 50).unwrap();
+        let by_point = discretize_vessel_rs(&cl, &mesh, Some(&points), 0, 1.0, 50).unwrap();
+        assert!(!by_vertex.is_empty());
+        assert_eq!(by_vertex, by_point);
+
+        let err = discretize_vessel_vertices(&cl, &mesh, &[0], 0, 1.0, 50).unwrap_err();
+        assert!(
+            err.starts_with("region_points (1 points) select no mesh faces"),
+            "{err}"
+        );
+        assert!(discretize_vessel_vertices(&cl, &mesh, &region, 0, 0.0, 50).is_err());
+    }
+
+    /// The tube labelled as aorta and as every branch in `rca` and `lca`.
+    fn labeled_tube(rca: &[(u32, Vec<usize>)], lca: &[(u32, Vec<usize>)]) -> LabeledMesh {
+        let (vertices, faces) = tube_mesh(30);
+        let mut labeled = LabeledMesh::new(SurfaceMesh::new(&vertices, faces).unwrap());
+        labeled.set_region(region::AORTA, (0..vertices.len()).collect());
+        for (vessel, branches) in [(Vessel::Rca, rca), (Vessel::Lca, lca)] {
+            labeled
+                .branches
+                .insert(vessel, branches.iter().cloned().collect());
+        }
+        labeled
+    }
+
+    #[test]
+    fn test_tree_skips_failing_side_branch_but_not_main() {
         let cl = branched_z_centerline();
-        let bad = vec![(99.0, 99.0, 99.0)];
-        let build = |rca: BTreeMap<u32, Vec<Coords3>>| {
-            let lca = BTreeMap::from([(0, vertices.clone())]);
-            DiscretizedVesselTree::from_results_dict(
-                &cl, &cl, &cl, &mesh, &vertices, &rca, &lca, 1.0, 50,
-            )
+        let all: Vec<usize> = (0..tube_mesh(30).0.len()).collect();
+        let bad = vec![0];
+        let build = |rca: &[(u32, Vec<usize>)], report: &mut Collected| {
+            let labeled = labeled_tube(rca, &[(0, all.clone())]);
+            vessel_tree::discretize_vessel_tree(&labeled, &cl, &cl, &cl, 1.0, 50, report)
         };
 
-        let tree = build(BTreeMap::from([(0, vertices.clone()), (1, bad.clone())])).unwrap();
+        let mut report = Collected::default();
+        let tree = build(&[(0, all.clone()), (1, bad.clone())], &mut report).unwrap();
         assert_eq!(tree.rca.keys().copied().collect::<Vec<_>>(), vec![0]);
         assert!(!tree.rca[&0].contours.is_empty());
+        assert_eq!(report.warnings.len(), 1);
+        assert!(
+            report.warnings[0].starts_with("skipping RCA side branch 1: region_points (1 points)"),
+            "{}",
+            report.warnings[0]
+        );
 
-        let tree = build(BTreeMap::from([
-            (0, vertices.clone()),
-            (1, vertices.clone()),
-        ]))
-        .unwrap();
+        let mut report = Collected::default();
+        let tree = build(&[(0, all.clone()), (1, all.clone())], &mut report).unwrap();
         assert_eq!(tree.rca[&1].parent.map(|(p, _)| p), Some(0));
+        assert!(
+            tree.rca[&0].ostium.is_some(),
+            "reference points are computed"
+        );
+        assert_eq!(tree.spacing, 1.0);
+        assert_eq!(report, Collected::default());
 
-        let err = build(BTreeMap::from([(0, bad.clone())]))
-            .unwrap_err()
-            .to_string();
+        // An unlabelled side branch is left out without a word.
+        let tree = build(&[(0, all.clone()), (1, Vec::new())], &mut report).unwrap();
+        assert_eq!(tree.rca.keys().copied().collect::<Vec<_>>(), vec![0]);
+        assert_eq!(report, Collected::default());
+
+        let err = build(&[(0, bad.clone())], &mut report).unwrap_err();
         assert!(err.starts_with("RCA main:"), "{err}");
-        let err = build(BTreeMap::from([
-            (0, vertices.clone()),
-            (4, vertices.clone()),
-        ]))
-        .unwrap_err()
-        .to_string();
+        let err = build(&[(1, all.clone())], &mut report).unwrap_err();
+        assert_eq!(err, "RCA main: no vertices labelled for branch 0");
+        let err = build(&[(0, all.clone()), (4, all.clone())], &mut report).unwrap_err();
         assert!(err.contains("branch 4 is not in the centerline"), "{err}");
+    }
+
+    #[test]
+    fn test_tree_needs_the_branch_labels_and_the_aorta() {
+        let cl = branched_z_centerline();
+        let all: Vec<usize> = (0..tube_mesh(30).0.len()).collect();
+        let mut report = Collected::default();
+        let build = |labeled: &LabeledMesh, report: &mut Collected| {
+            vessel_tree::discretize_vessel_tree(labeled, &cl, &cl, &cl, 1.0, 50, report)
+        };
+
+        let mut labeled = labeled_tube(&[(0, all.clone())], &[(0, all.clone())]);
+        labeled.branches.remove(&Vessel::Lca);
+        assert_eq!(
+            build(&labeled, &mut report).unwrap_err(),
+            "results has no 'lca_branches', run label_branches_pair first"
+        );
+        labeled.branches.clear();
+        assert_eq!(
+            build(&labeled, &mut report).unwrap_err(),
+            "results has no 'rca_branches', run label_branches_pair first"
+        );
+
+        // The aorta is cut from its own vertices and those removed from the RCA.
+        let mut labeled = labeled_tube(&[(0, all.clone())], &[(0, all.clone())]);
+        let whole = build(&labeled, &mut report).unwrap();
+        let (lower, upper): (Vec<usize>, Vec<usize>) = all.iter().partition(|&&i| i < 300);
+        labeled.set_region(region::AORTA, lower.clone());
+        labeled.set_region(Vessel::Rca.removed_region(), upper);
+        assert_eq!(build(&labeled, &mut report).unwrap(), whole);
+        labeled.set_region(Vessel::Rca.removed_region(), Vec::new());
+        let part = build(&labeled, &mut report).unwrap();
+        assert!(part.discretized_aorta.len() < whole.discretized_aorta.len());
+
+        labeled.set_region(region::AORTA, Vec::new());
+        let err = build(&labeled, &mut report).unwrap_err();
+        assert!(err.starts_with("aorta: region_points (0 points)"), "{err}");
     }
 }

@@ -2,7 +2,7 @@ use crate::types::native::Contour;
 use nalgebra::Vector3;
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ReferenceTriplet {
     pub main_ref: (f64, f64, f64),
     pub counter_clock_ref: (f64, f64, f64), // view from proximal to distal, former upper_ref
@@ -10,7 +10,7 @@ pub struct ReferenceTriplet {
 }
 
 /// One branch of a discretized coronary.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DiscretizedBranch {
     pub contours: Vec<Contour>,
     /// Parent branch id (from the centerline) and the parent contour nearest this branch's
@@ -22,7 +22,7 @@ pub struct DiscretizedBranch {
     pub bifurcations: BTreeMap<u32, ReferenceTriplet>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DiscretizedVesselTree {
     pub discretized_aorta: Vec<Contour>,
     pub spacing: f64,

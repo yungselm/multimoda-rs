@@ -1,12 +1,14 @@
 //! Bindings for discretizing a mesh into the vessel tree, the skeleton of evenly spaced
 //! cross-sections with its reference points, and for cutting the mesh at its planes.
-use std::collections::BTreeMap;
-
+use super::results::labeled_mesh;
+use crate::report::PyReport;
 use crate::types::{PyCenterline, PyContour, PyDiscretizedVesselTree};
 use multimodars::ccta::discretizing;
 use multimodars::ccta::discretizing::cutting;
-use multimodars::types::native::DiscretizedVesselTree;
+use multimodars::ccta::labeled_mesh::{region, Vessel};
+use pyo3::exceptions::PyKeyError;
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 
 type Point3D = (f64, f64, f64);
 
@@ -101,16 +103,11 @@ pub fn discretize_vessel(
 /// ----------
 /// ao_cl, rca_cl, lca_cl : PyCenterline
 ///     Prepared centerlines, coronaries with their branches calculated.
-/// mesh_vertices : list of tuple of float
-///     Vertices of the labelled mesh (``results["mesh"]``).
-/// mesh_faces : list of list of int
-///     Its triangles as vertex-index triples.
-/// points_ao : list of tuple of float
-///     Vertices labelling the aorta.
-/// rca_branches, lca_branches : dict of int to list of tuple of float
-///     Vertices per branch id (``results["rca_branches"]``,
-///     ``results["lca_branches"]``). Every id must be a branch of its
-///     centerline, and 0 is the main vessel.
+/// results : dict
+///     The labelled mesh: ``"mesh"``, ``"aorta_points"``,
+///     ``"rca_removed_points"`` and the per-branch labels ``"rca_branches"`` /
+///     ``"lca_branches"`` (from :func:`label_branches_pair`). Every branch id
+///     must be a branch of its centerline, and 0 is the main vessel.
 /// step_size : float
 ///     Arc length between cross-sections in mm.
 /// n_points : int
@@ -125,54 +122,49 @@ pub fn discretize_vessel(
 /// ------
 /// ValueError
 ///     If the aorta or a main vessel cannot be discretized (see
-///     :func:`discretize_vessel`), or a labelled branch is not in its
-///     centerline. A failing side branch is left out with a warning.
+///     :func:`discretize_vessel`), the branch labels are missing, or a labelled
+///     branch is not in its centerline.
+/// KeyError
+///     If *results* has no ``"mesh"``, ``"aorta_points"`` or
+///     ``"rca_removed_points"``.
+///
+/// Warns
+/// -----
+/// UserWarning
+///     For a side branch that cannot be discretized; it is left out.
 ///
 /// Examples
 /// --------
-/// >>> mesh = results["mesh"]
-/// >>> tree = mm.discretize_vessel_tree(
-/// ...     ao_cl, rca_cl, lca_cl,
-/// ...     [tuple(v) for v in mesh.vertices.tolist()], mesh.faces.tolist(),
-/// ...     results["aorta_points"], results["rca_branches"], results["lca_branches"],
-/// ... )
+/// >>> results = mm.label_branches_pair(rca_cl, lca_cl, results)
+/// >>> tree = mm.discretize_vessel_tree(ao_cl, rca_cl, lca_cl, results)
 #[pyfunction]
-#[pyo3(signature = (
-    ao_cl, rca_cl, lca_cl,
-    mesh_vertices, mesh_faces,
-    points_ao, rca_branches, lca_branches,
-    step_size = 1.0, n_points = 100,
-))]
+#[pyo3(signature = (ao_cl, rca_cl, lca_cl, results, step_size = 1.0, n_points = 100))]
 pub fn discretize_vessel_tree(
     py: Python<'_>,
-    ao_cl: PyCenterline,
-    rca_cl: PyCenterline,
-    lca_cl: PyCenterline,
-    mesh_vertices: Vec<Point3D>,
-    mesh_faces: Vec<[usize; 3]>,
-    points_ao: Vec<Point3D>,
-    rca_branches: BTreeMap<u32, Vec<Point3D>>,
-    lca_branches: BTreeMap<u32, Vec<Point3D>>,
+    ao_cl: &PyCenterline,
+    rca_cl: &PyCenterline,
+    lca_cl: &PyCenterline,
+    results: &Bound<'_, PyDict>,
     step_size: f64,
     n_points: usize,
 ) -> PyResult<PyDiscretizedVesselTree> {
-    let mesh = discretizing::SurfaceMesh::new(&mesh_vertices, mesh_faces)
-        .map_err(pyo3::exceptions::PyValueError::new_err)?;
-    let tree = DiscretizedVesselTree::from_results_dict(
+    for key in [region::AORTA, Vessel::Rca.removed_region()] {
+        if !results.contains(key)? {
+            return Err(PyKeyError::new_err(key));
+        }
+    }
+    let labeled = labeled_mesh(results)?;
+    let mut report = PyReport::new(py);
+    let tree = discretizing::vessel_tree::discretize_vessel_tree(
+        &labeled,
         &ao_cl.to_rust_centerline(),
         &rca_cl.to_rust_centerline(),
         &lca_cl.to_rust_centerline(),
-        &mesh,
-        &points_ao,
-        &rca_branches,
-        &lca_branches,
         step_size,
         n_points,
-    )
-    .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))?
-    .calculate_ref_pts();
-
-    PyDiscretizedVesselTree::from_native(py, &tree)
+        &mut report,
+    );
+    PyDiscretizedVesselTree::from_native(py, &report.finish(tree)?)
 }
 
 /// Cut a mesh with the plane of a discretized contour and close the cut flat.

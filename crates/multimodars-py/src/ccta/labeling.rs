@@ -28,6 +28,7 @@ type PointLists4 = (Vec<Point3D>, Vec<Point3D>, Vec<Point3D>, Vec<Point3D>);
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(label_geometry, m)?)?;
     m.add_function(wrap_pyfunction!(label_branches, m)?)?;
+    m.add_function(wrap_pyfunction!(label_branches_pair, m)?)?;
     m.add_function(wrap_pyfunction!(label_anomalous_region, m)?)?;
     m.add_function(wrap_pyfunction!(find_centerline_bounded_points, m)?)?;
     m.add_function(wrap_pyfunction!(remove_occluded_points, m)?)?;
@@ -140,6 +141,40 @@ pub fn label_branches<'py>(
         &mut labeled,
         &centerline.to_rust_centerline(),
         vessel,
+        bounding_sphere_radius_mm,
+        &mut report,
+    );
+    report.finish(labelled)?;
+    write_labels(&results, &before, &labeled)?;
+    Ok(results)
+}
+
+/// Split both coronaries' vertices into one label per centerline branch.
+///
+/// The computation behind :func:`multimodars.label_branches_pair`, which documents the
+/// parameters: :func:`label_branches` for the RCA, then for the LCA. ``results`` is changed
+/// in place and returned, and left as it was if either vessel fails.
+#[pyfunction]
+#[pyo3(signature = (rca_cl, lca_cl, results, bounding_sphere_radius_mm = 3.0))]
+pub fn label_branches_pair<'py>(
+    py: Python<'py>,
+    rca_cl: &PyCenterline,
+    lca_cl: &PyCenterline,
+    results: Bound<'py, PyDict>,
+    bounding_sphere_radius_mm: f64,
+) -> PyResult<Bound<'py, PyDict>> {
+    for vessel in Vessel::ALL {
+        if !results.contains(vessel.points_region())? {
+            return Err(PyKeyError::new_err(vessel.points_region()));
+        }
+    }
+    let mut labeled = labeled_mesh(&results)?;
+    let before = Labels::of(&labeled);
+    let mut report = PyReport::new(py);
+    let labelled = labeling::label_branches_pair(
+        &mut labeled,
+        &rca_cl.to_rust_centerline(),
+        &lca_cl.to_rust_centerline(),
         bounding_sphere_radius_mm,
         &mut report,
     );

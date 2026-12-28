@@ -1,78 +1,113 @@
 use super::SurfaceMesh;
+use crate::ccta::labeled_mesh::{region, LabeledMesh, Vessel};
+use crate::report::Report;
 use crate::types::native::{Centerline, Contour, DiscretizedBranch, DiscretizedVesselTree};
-use anyhow::{anyhow, Result};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 
-type Coords3 = (f64, f64, f64);
-
-impl DiscretizedVesselTree {
-    /// Cuts `mesh` along every labelled branch, using only each branch's own labelled faces
-    /// (see `SurfaceMesh::region_faces`). `rca_branches` / `lca_branches` map branch ids to their
-    /// vertices (`results["rca_branches"]`). Every id must be a branch of its centerline. Each
-    /// branch's parent comes from [`Centerline::branch_parents`]. Fails if the aorta or a main
-    /// vessel (branch 0) fails. A failing side branch is left out with a warning.
-    pub fn from_results_dict(
-        ao_cl: &Centerline,
-        rca_cl: &Centerline,
-        lca_cl: &Centerline,
-        mesh: &SurfaceMesh,
-        points_ao: &[Coords3],
-        rca_branches: &BTreeMap<u32, Vec<Coords3>>,
-        lca_branches: &BTreeMap<u32, Vec<Coords3>>,
-        step_size: f64,
-        n_points: usize,
-    ) -> Result<DiscretizedVesselTree> {
-        let discretized_aorta =
-            super::discretize_vessel_rs(ao_cl, mesh, Some(points_ao), 0, step_size, n_points)
-                .map_err(|e| anyhow!("aorta: {e}"))?;
-        let rca = vessel_branches("RCA", rca_cl, mesh, rca_branches, step_size, n_points)?;
-        let lca = vessel_branches("LCA", lca_cl, mesh, lca_branches, step_size, n_points)?;
-
-        Ok(DiscretizedVesselTree {
-            discretized_aorta,
-            spacing: step_size,
-            rca,
-            lca,
-            ao_lca: (0.0, 0.0, 0.0),
-            ao_rca: (0.0, 0.0, 0.0),
-            pts_cusp_rcc: None,
-            pts_cusp_lcc: None,
-            pts_cusp_acc: None,
-            index_stj_slice: None,
-            index_aa: None,
-        })
-    }
-}
-
-/// Discretizes every branch in `points` (by branch id). Branch 0 must succeed. A failing or
-/// unlabelled side branch is left out, with a warning if it failed. Parents are set from the
-/// centerline (junction contour 0 until `calculate_ref_pts`), skipping ancestors that are not
-/// in the result.
-fn vessel_branches(
-    vessel: &str,
-    centerline: &Centerline,
-    mesh: &SurfaceMesh,
-    points: &BTreeMap<u32, Vec<Coords3>>,
+/// Cuts the labelled mesh along the aorta and along every labelled branch of both coronaries,
+/// each on the faces of its own label (see `SurfaceMesh::vertex_faces`), and computes the
+/// reference points of the tree.
+///
+/// The aorta is cut from its region together with the vertices removed from the RCA. Every
+/// labelled branch id must be a branch of its centerline; a branch's parent comes from
+/// [`Centerline::branch_parents`]. Fails if the aorta or a main vessel (branch 0) fails. A
+/// failing side branch is left out with a warning. The centerlines must be the prepared ones
+/// the branches were labelled with.
+pub fn discretize_vessel_tree(
+    labeled: &LabeledMesh,
+    ao_cl: &Centerline,
+    rca_cl: &Centerline,
+    lca_cl: &Centerline,
     step_size: f64,
     n_points: usize,
-) -> Result<BTreeMap<u32, DiscretizedBranch>> {
+    report: &mut dyn Report,
+) -> Result<DiscretizedVesselTree, String> {
+    let labels = |vessel: Vessel| {
+        labeled.branches.get(&vessel).ok_or_else(|| {
+            format!(
+                "results has no '{}', run label_branches_pair first",
+                vessel.branches_key()
+            )
+        })
+    };
+    let (rca_labels, lca_labels) = (labels(Vessel::Rca)?, labels(Vessel::Lca)?);
+
+    let mut aorta = labeled.region(region::AORTA).to_vec();
+    aorta.extend_from_slice(labeled.region(Vessel::Rca.removed_region()));
+    aorta.sort_unstable();
+    aorta.dedup();
+
+    let mesh = &labeled.mesh;
+    let discretized_aorta =
+        super::discretize_vessel_vertices(ao_cl, mesh, &aorta, 0, step_size, n_points)
+            .map_err(|e| format!("aorta: {e}"))?;
+    let rca = vessel_branches(
+        Vessel::Rca,
+        rca_cl,
+        mesh,
+        rca_labels,
+        step_size,
+        n_points,
+        report,
+    )?;
+    let lca = vessel_branches(
+        Vessel::Lca,
+        lca_cl,
+        mesh,
+        lca_labels,
+        step_size,
+        n_points,
+        report,
+    )?;
+
+    let tree = DiscretizedVesselTree {
+        discretized_aorta,
+        spacing: step_size,
+        rca,
+        lca,
+        ao_lca: (0.0, 0.0, 0.0),
+        ao_rca: (0.0, 0.0, 0.0),
+        pts_cusp_rcc: None,
+        pts_cusp_lcc: None,
+        pts_cusp_acc: None,
+        index_stj_slice: None,
+        index_aa: None,
+    };
+    Ok(tree.calculate_ref_pts())
+}
+
+/// Discretizes every branch in `labels` (vertices by branch id). Branch 0 must succeed. A
+/// failing or unlabelled side branch is left out, with a warning if it failed. Parents are set
+/// from the centerline (junction contour 0 until `calculate_ref_pts`), skipping ancestors that
+/// are not in the result.
+fn vessel_branches(
+    vessel: Vessel,
+    centerline: &Centerline,
+    mesh: &SurfaceMesh,
+    labels: &BTreeMap<u32, Vec<usize>>,
+    step_size: f64,
+    n_points: usize,
+    report: &mut dyn Report,
+) -> Result<BTreeMap<u32, DiscretizedBranch>, String> {
+    let vessel = vessel.upper();
     let known = centerline.branch_ids();
-    if let Some(id) = points.keys().find(|id| !known.contains(id)) {
-        return Err(anyhow!(
+    if let Some(id) = labels.keys().find(|id| !known.contains(id)) {
+        return Err(format!(
             "{vessel}: labelled branch {id} is not in the centerline (branches {known:?})"
         ));
     }
-    if points.get(&0).is_none_or(Vec::is_empty) {
-        return Err(anyhow!("{vessel} main: no vertices labelled for branch 0"));
+    if labels.get(&0).is_none_or(Vec::is_empty) {
+        return Err(format!("{vessel} main: no vertices labelled for branch 0"));
     }
 
-    let discretized: Vec<(u32, Result<Vec<Contour>, String>)> = points
+    let discretized: Vec<(u32, Result<Vec<Contour>, String>)> = labels
         .par_iter()
-        .filter(|(_, pts)| !pts.is_empty())
-        .map(|(&id, pts)| {
-            let contours =
-                super::discretize_vessel_rs(centerline, mesh, Some(pts), id, step_size, n_points);
+        .filter(|(_, vertices)| !vertices.is_empty())
+        .map(|(&id, vertices)| {
+            let contours = super::discretize_vessel_vertices(
+                centerline, mesh, vertices, id, step_size, n_points,
+            );
             (id, contours)
         })
         .collect();
@@ -89,8 +124,8 @@ fn vessel_branches(
                     },
                 );
             }
-            Err(e) if id == 0 => return Err(anyhow!("{vessel} main: {e}")),
-            Err(e) => eprintln!("Warning: skipping {vessel} side branch {id}: {e}"),
+            Err(e) if id == 0 => return Err(format!("{vessel} main: {e}")),
+            Err(e) => report.warn(&format!("skipping {vessel} side branch {id}: {e}")),
         }
     }
 

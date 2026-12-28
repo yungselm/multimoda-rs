@@ -25,6 +25,24 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - New in the core: `LabeledMesh` (a mesh with its regions and branch labels as vertex indices,
   what the `results` dictionary is converted to and from) and `Report`, through which the core
   hands its messages to Python's `print` and `warnings`.
+- `load_centerline`, `prepare_centerline`, `numpy_to_centerline`, `label_branches_pair` and
+  `discretize_vessel_tree` are computed in Rust; the Python functions only call them and plot.
+  They return the same values and print the same messages. What differs:
+  - A side branch `discretize_vessel_tree` cannot cut is reported as a `UserWarning`. It was a
+    line on stderr, which a notebook does not show.
+  - `load_centerline` reads a text file itself instead of through `numpy.genfromtxt`, by the
+    same rules (`#` comments, empty lines, a value that is no number counts as missing). The
+    source has to be a path, and an empty file raises its error without numpy's
+    "Empty input file" warning before it.
+  - `label_branches_pair` leaves `results` as it was if either vessel fails. Before, the RCA
+    labels were already written when the LCA failed.
+  - The binding `multimodars.multimodars.discretize_vessel_tree` takes the `results` dictionary
+    instead of lists of vertices, faces and points. `multimodars.discretize_vessel_tree` is
+    unchanged.
+- New in the core: `ccta::centerline_prep` (`load_centerline`, `prepare_centerline` with
+  `PrepareSettings`), `read_centerline_csv`, `Centerline::from_coordinates` and
+  `discretize_vessel_tree` on a `LabeledMesh`, which replaces
+  `DiscretizedVesselTree::from_results_dict`.
 
 ## [0.14.0]
 

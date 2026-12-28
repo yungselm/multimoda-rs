@@ -147,6 +147,21 @@ pub fn label_branches(
     Ok(vessel)
 }
 
+/// Splits both coronaries by the branches of their centerlines (see [`label_branches`]), the
+/// RCA first.
+pub fn label_branches_pair(
+    labeled: &mut LabeledMesh,
+    centerline_rca: &Centerline,
+    centerline_lca: &Centerline,
+    sphere_radius_mm: f64,
+    report: &mut dyn Report,
+) -> Result<(), String> {
+    for (vessel, centerline) in [(Vessel::Rca, centerline_rca), (Vessel::Lca, centerline_lca)] {
+        label_branches(labeled, centerline, Some(vessel), sphere_radius_mm, report)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,6 +277,33 @@ mod tests {
         assert_eq!(labeled.branches[&Vessel::Lca][&0], [2]);
         assert_eq!(labeled.branches[&Vessel::Lca][&1], [3]);
         assert!(!labeled.branches.contains_key(&Vessel::Rca));
+    }
+
+    #[test]
+    fn test_pair_labels_both_vessels_with_their_own_centerline() {
+        // The LCA centerline is the RCA one moved 20 up in y.
+        let mut centerline_lca = centerline();
+        for p in &mut centerline_lca.points {
+            p.contour_point.y += 20.0;
+        }
+        let vertices = [(1.0, 0.5), (5.0, 4.0), (2.0, 20.5), (5.0, 23.0)];
+        let mut labeled = labeled(&vertices, 2);
+        let mut report = Collected::default();
+        label_branches_pair(
+            &mut labeled,
+            &centerline(),
+            &centerline_lca,
+            1.5,
+            &mut report,
+        )
+        .unwrap();
+
+        assert_eq!(labeled.branches[&Vessel::Rca][&0], [0]);
+        assert_eq!(labeled.branches[&Vessel::Rca][&1], [1]);
+        assert_eq!(labeled.branches[&Vessel::Lca][&0], [2]);
+        assert_eq!(labeled.branches[&Vessel::Lca][&1], [3]);
+        assert_eq!(report.infos[0], "\nBranch labeling for 'rca_points':");
+        assert_eq!(report.infos[3], "\nBranch labeling for 'lca_points':");
     }
 
     #[test]

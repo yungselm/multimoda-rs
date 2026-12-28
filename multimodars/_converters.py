@@ -18,6 +18,7 @@ from .multimodars import (
     PyRecord,
     PyStructure,
 )
+from .multimodars import numpy_to_centerline as _numpy_to_centerline
 
 
 def to_array(generic) -> np.ndarray | dict | tuple[dict, dict]:
@@ -719,59 +720,7 @@ def numpy_to_centerline(
         If ``arr`` is not ``(N, 3)``, is empty, all values in a coordinate
         column are NaN, or fewer than two points remain after interpolation.
     """
-    arr = np.asarray(arr, dtype=float)
-
-    if arr.ndim != 2 or arr.shape[1] != 3:
-        raise ValueError("Input must be a (N,3) array")
-
-    n = arr.shape[0]
-    if n == 0:
-        raise ValueError("Input array must contain at least one point")
-
-    # If there are NaNs, try linear interpolation along the index axis.
-    if np.isnan(arr).any():
-        idx = np.arange(n)
-        arr_interp = arr.copy()
-        for col in range(3):
-            col_vals = arr[:, col]
-            valid_mask = ~np.isnan(col_vals)
-            if valid_mask.sum() == 0:
-                # Can't interpolate if whole column is missing
-                raise ValueError(
-                    f"All values are NaN for coordinate column {col}; cannot build centerline."
-                )
-            if valid_mask.sum() < n:
-                # np.interp will fill leading and trailing NaNs by extrapolating the first/last valid values
-                arr_interp[:, col] = np.interp(
-                    idx, idx[valid_mask], col_vals[valid_mask]
-                )
-        arr = arr_interp
-
-    # After interpolation, ensure we have at least two distinct points to form a centerline
-    if arr.shape[0] < 2:
-        raise ValueError(
-            "Centerline must contain at least two points after cleaning/interpolation."
-        )
-
-    pts = []
-    for i, (x, y, z) in enumerate(arr.tolist()):
-        pts.append(
-            PyContourPoint(
-                frame_index=i,
-                point_index=i,  # point_index can be meaningful; set to i instead of 0
-                x=float(x),
-                y=float(y),
-                z=float(z),
-                aortic=aortic,
-            )
-        )
-
-    # Optionally validate that no NaNs remain
-    for p in pts:
-        if any(np.isnan((p.x, p.y, p.z))):
-            raise ValueError("NaN coordinate found after interpolation — aborting.")
-
-    return PyCenterline.from_contour_points(pts)
+    return _numpy_to_centerline(arr, aortic)
 
 
 def array_to_pyinputdata(

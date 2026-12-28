@@ -9,5 +9,5 @@ pub mod pullback;
 pub mod topology;
 
 pub use anomalous::label_anomalous_region;
-pub use branches::{label_branches, vessel_of_centerline};
+pub use branches::{label_branches, label_branches_pair, vessel_of_centerline};
 pub use geometry::{label_geometry, CoronarySettings, LabelSettings};
