@@ -1,4 +1,4 @@
-use crate::types::native::Record;
+use multimodars::types::native::Record;
 use pyo3::prelude::*;
 
 /// Python representation of a per-frame measurement record.

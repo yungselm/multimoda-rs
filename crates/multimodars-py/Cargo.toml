@@ -1,0 +1,17 @@
+# The Python module `multimodars.multimodars`: PyO3 classes and functions around the core.
+[package]
+name = "multimodars-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "multimodars_py"
+crate-type = ["cdylib"]
+
+[dependencies]
+multimodars = { path = "../.." }
+pyo3 = "0.30.1"
+anyhow = "1.0.105"
+nalgebra = "0.35.0"

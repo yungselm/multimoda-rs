@@ -1,8 +1,8 @@
 //! Bindings for morphing a mesh: changing its shape by scaling regions along a centerline,
 //! fixing face winding and closing holes.
-use crate::ccta::discretizing::SurfaceMesh;
-use crate::ccta::morphing::{fill_holes, scaling, winding};
-use crate::types::binding::PyCenterline;
+use crate::types::PyCenterline;
+use multimodars::ccta::discretizing::SurfaceMesh;
+use multimodars::ccta::morphing::{fill_holes, scaling, winding};
 use pyo3::prelude::*;
 
 type Point3D = (f64, f64, f64);

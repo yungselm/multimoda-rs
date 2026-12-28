@@ -142,6 +142,8 @@ PRs that break existing tests or skip the pre-commit hooks will not be merged.
 - **Tests**: place tests under `tests/` and use [pytest](https://docs.pytest.org/). Run with `pytest`.
 
 ### Rust
+- **Layout**: the crate at the repository root (`src/`) is the core and contains no Python. The PyO3 classes and
+  functions that make up the Python module are in `crates/multimodars-py`; they only convert and call the core.
 - **Formatter**: `cargo fmt --all` (enforced automatically via pre-commit).
 - **Tests**: unit tests live alongside the source (`#[cfg(test)]` blocks). Run with `cargo test --lib`.
 

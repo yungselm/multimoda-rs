@@ -2,8 +2,8 @@
 //! branches and the pullback segment. The mesh itself is not changed.
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use crate::ccta::labeling::{coronary, pullback, topology};
-use crate::types::binding::{PyCenterline, PyFrame};
+use crate::types::{PyCenterline, PyFrame};
+use multimodars::ccta::labeling::{coronary, pullback, topology};
 use pyo3::prelude::*;
 
 type Point3D = (f64, f64, f64);
@@ -245,7 +245,7 @@ pub fn find_points_by_cl_region(
     branch_points: BTreeMap<u32, Vec<Point3D>>,
 ) -> PyResult<PointLists4> {
     let rust_centerline = centerline.to_rust_centerline();
-    let rust_frames: Vec<crate::types::native::frame::Frame> = frames
+    let rust_frames: Vec<multimodars::types::native::frame::Frame> = frames
         .into_iter()
         .map(|f| f.to_rust_frame())
         .collect::<Result<_, _>>()?;

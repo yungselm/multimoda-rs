@@ -1,7 +1,7 @@
 use super::py_contour::{PyContour, PyContourType};
 use super::py_contour_point::PyContourPoint;
 use super::py_frame::PyFrame;
-use crate::types::native::{self as native, ContourPoint, ContourType, Geometry};
+use multimodars::types::native::{self as native, ContourPoint, ContourType, Geometry};
 use pyo3::prelude::*;
 
 type GeomSummary = (f64, f64, f64);

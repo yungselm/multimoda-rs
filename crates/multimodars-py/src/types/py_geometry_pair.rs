@@ -1,6 +1,6 @@
 use super::py_geometry::PyGeometry;
-use crate::intravascular::binding;
-use crate::types::native::GeometryPair;
+use multimodars::intravascular::entry;
+use multimodars::types::native::GeometryPair;
 use pyo3::prelude::*;
 
 type GeomSummary = (f64, f64, f64);
@@ -159,7 +159,7 @@ impl PyGeometryPair {
         postprocessing: bool,
     ) -> PyResult<()> {
         let pair = self.try_to_rust()?;
-        let realigned = binding::entry::realign_pair_rs(
+        let realigned = entry::realign_pair_rs(
             &pair,
             master_a,
             master_b,

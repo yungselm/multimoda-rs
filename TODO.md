@@ -11,9 +11,9 @@ restructuring. Functions that were only moved are under "Moved or rewritten", re
 - [ ] `manual_hole_fill` (now calls Rust) — [multimodars/ccta/postprocessing.py:16](multimodars/ccta/postprocessing.py#L16)
 
 ### Bindings
-- [ ] `cut_mesh_at_contour` — [src/ccta/binding/discretizing.rs:227](src/ccta/binding/discretizing.rs#L227)
-- [ ] `fill_holes_fan` — [src/ccta/binding/morphing.rs:220](src/ccta/binding/morphing.rs#L220)
-- [ ] `PyCenterline.cut_branch` — [src/types/binding/py_centerline.rs:276](src/types/binding/py_centerline.rs#L276)
+- [ ] `cut_mesh_at_contour` — [crates/multimodars-py/src/ccta/discretizing.rs:227](crates/multimodars-py/src/ccta/discretizing.rs#L227)
+- [ ] `fill_holes_fan` — [crates/multimodars-py/src/ccta/morphing.rs:220](crates/multimodars-py/src/ccta/morphing.rs#L220)
+- [ ] `PyCenterline.cut_branch` — [crates/multimodars-py/src/types/py_centerline.rs:276](crates/multimodars-py/src/types/py_centerline.rs#L276)
 
 ### Rust: `src/ccta/discretizing/cutting.rs`
 - [ ] `enum Keep` — [cutting.rs:13](src/ccta/discretizing/cutting.rs#L13)
@@ -47,7 +47,7 @@ restructuring. Functions that were only moved are under "Moved or rewritten", re
 ## Writing centerlines as VTP
 
 - [ ] `write_centerline_vtp` (Python wrapper) — [multimodars/_processing.py:1441](multimodars/_processing.py#L1441)
-- [ ] `write_centerline_vtp` (binding) — [src/intravascular/binding/functions.rs:1580](src/intravascular/binding/functions.rs#L1580)
+- [ ] `write_centerline_vtp` (binding) — [crates/multimodars-py/src/intravascular/functions.rs:1580](crates/multimodars-py/src/intravascular/functions.rs#L1580)
 - [ ] `write_centerline_vtp` (Rust) — [src/intravascular/io/output.rs:320](src/intravascular/io/output.rs#L320)
 - [ ] `VTP_RADIUS_ARRAY` — [src/intravascular/io/input.rs:261](src/intravascular/io/input.rs#L261)
 - [ ] `read_ascii_vtp` — [src/intravascular/io/input.rs:265](src/intravascular/io/input.rs#L265)
@@ -57,9 +57,9 @@ restructuring. Functions that were only moved are under "Moved or rewritten", re
 ## CCTA restructuring (uncommitted)
 
 ### New
-- [ ] `remove_occluded_points` (binding) — [src/ccta/binding/labeling.rs:111](src/ccta/binding/labeling.rs#L111)
+- [ ] `remove_occluded_points` (binding) — [crates/multimodars-py/src/ccta/labeling.rs:111](crates/multimodars-py/src/ccta/labeling.rs#L111)
 - [ ] `split_occluded_points` — [src/ccta/labeling/coronary.rs:205](src/ccta/labeling/coronary.rs#L205)
-- [ ] `register` in each binding module — [labeling.rs:21](src/ccta/binding/labeling.rs#L21), [morphing.rs:10](src/ccta/binding/morphing.rs#L10), [discretizing.rs:13](src/ccta/binding/discretizing.rs#L13)
+- [ ] `register` in each binding module — [labeling.rs:21](crates/multimodars-py/src/ccta/labeling.rs#L21), [morphing.rs:10](crates/multimodars-py/src/ccta/morphing.rs#L10), [discretizing.rs:13](crates/multimodars-py/src/ccta/discretizing.rs#L13)
 - [ ] `label_geometry` occlusion step inlined — [multimodars/ccta/labeling/core.py:156](multimodars/ccta/labeling/core.py#L156)
 - [ ] `label_anomalous_region` largest-component step inlined — [multimodars/ccta/labeling/core.py:337](multimodars/ccta/labeling/core.py#L337)
 
@@ -69,11 +69,11 @@ restructuring. Functions that were only moved are under "Moved or rewritten", re
 - [ ] `bits_key`, `connected_components` (from `label_coronary.rs`) — [src/ccta/labeling/topology.rs:10](src/ccta/labeling/topology.rs#L10)
 - [ ] `fix_mesh_winding` (native, was the binding body) — [src/ccta/morphing/winding.rs:6](src/ccta/morphing/winding.rs#L6)
 - [ ] `find_points_by_cl_region_rs`, `PullbackRegions`, `clean_up_non_section_points` (from `scale_coronary.rs`) — [src/ccta/labeling/pullback.rs:34](src/ccta/labeling/pullback.rs#L34)
-- [ ] Thin binding wrappers now calling native code: `build_adjacency_map` [labeling.rs:334](src/ccta/binding/labeling.rs#L334), `keep_largest_connected_component` [labeling.rs:359](src/ccta/binding/labeling.rs#L359), `fix_mesh_winding` [morphing.rs:197](src/ccta/binding/morphing.rs#L197)
+- [ ] Thin binding wrappers now calling native code: `build_adjacency_map` [labeling.rs:334](crates/multimodars-py/src/ccta/labeling.rs#L334), `keep_largest_connected_component` [labeling.rs:359](crates/multimodars-py/src/ccta/labeling.rs#L359), `fix_mesh_winding` [morphing.rs:197](crates/multimodars-py/src/ccta/morphing.rs#L197)
 
 ### Renamed
-- [ ] `find_centerline_bounded_points_simple` → `find_centerline_bounded_points` — [binding](src/ccta/binding/labeling.rs#L62), [Python wrapper](multimodars/_processing.py#L1480)
-- [ ] `adjust_diameter_centerline_morphing_simple` → `adjust_diameter_centerline_morphing` — [src/ccta/binding/morphing.rs:37](src/ccta/binding/morphing.rs#L37)
+- [ ] `find_centerline_bounded_points_simple` → `find_centerline_bounded_points` — [binding](crates/multimodars-py/src/ccta/labeling.rs#L62), [Python wrapper](multimodars/_processing.py#L1480)
+- [ ] `adjust_diameter_centerline_morphing_simple` → `adjust_diameter_centerline_morphing` — [crates/multimodars-py/src/ccta/morphing.rs:37](crates/multimodars-py/src/ccta/morphing.rs#L37)
 - [ ] `remove_occluded_points_ray_triangle_rust` → `remove_occluded_points_ray_triangle` (native) — [src/ccta/labeling/coronary.rs](src/ccta/labeling/coronary.rs)
 
 ### Removed

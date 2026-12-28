@@ -1,5 +1,4 @@
 pub mod align;
-pub mod entry;
 pub mod functions;
 
 pub use align::{align_combined, align_manual, align_three_point};

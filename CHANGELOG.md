@@ -3,6 +3,16 @@
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+- The Rust code is a workspace of two crates. The crate at the repository root is the core and no
+  longer depends on PyO3; the PyO3 classes and functions moved to `crates/multimodars-py`, which
+  the Python module is built from. Nothing changes for Python users.
+- The pipelines behind `from_file_*` / `from_array_*` (`full_processing_rs` and the others in
+  `entry.rs`) moved out of the bindings into the core, `src/intravascular/entry.rs`.
+- Removed the unused `toml` dependency.
+
 ## [0.14.0]
 
 ### Changed

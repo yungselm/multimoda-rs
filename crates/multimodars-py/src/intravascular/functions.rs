@@ -1,7 +1,7 @@
-use super::entry::*;
-use crate::intravascular::io::{input::InputData, output::write_obj_mesh_without_uv};
-use crate::intravascular::processing::align_within::AlignLog;
-use crate::types::binding::{PyCenterline, PyContourType, PyGeometry, PyGeometryPair, PyInputData};
+use crate::types::{PyCenterline, PyContourType, PyGeometry, PyGeometryPair, PyInputData};
+use multimodars::intravascular::entry::*;
+use multimodars::intravascular::io::{input::InputData, output::write_obj_mesh_without_uv};
+use multimodars::intravascular::processing::align_within::AlignLog;
 use pyo3::prelude::*;
 use std::path::Path;
 
@@ -196,7 +196,7 @@ pub fn from_file_full(
     postprocessing: bool,
     master_references: Option<Vec<Option<u32>>>,
 ) -> PyResult<FullResult> {
-    let rust_contour_types: Vec<crate::types::native::contour::ContourType> =
+    let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
 
     let (
@@ -389,7 +389,7 @@ pub fn from_file_doublepair(
     postprocessing: bool,
     master_references: Option<Vec<Option<u32>>>,
 ) -> PyResult<DoublePairResult> {
-    let rust_contour_types: Vec<crate::types::native::contour::ContourType> =
+    let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
 
     let (geom_ab_final, geom_cd_final, logs_a, logs_b, logs_c, logs_d) = double_pair_processing_rs(
@@ -560,7 +560,7 @@ pub fn from_file_singlepair(
     postprocessing: bool,
     master_references: Option<Vec<Option<u32>>>,
 ) -> PyResult<PairResult> {
-    let rust_contour_types: Vec<crate::types::native::contour::ContourType> =
+    let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
 
     let (geom_pair_final, logs_a, logs_b) = pair_processing_rs(
@@ -707,7 +707,7 @@ pub fn from_file_single(
     smooth: bool,
     master_references: Option<Vec<Option<u32>>>,
 ) -> PyResult<(PyGeometry, Vec<AlignLogTuple>)> {
-    let rust_contour_types: Vec<crate::types::native::contour::ContourType> =
+    let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
 
     let (geom, logs) = single_processing_rs(
@@ -895,7 +895,7 @@ pub fn from_array_full(
 ) -> PyResult<FullResult> {
     let labels: Vec<String> = vec![]; // InputData carries its own labels
 
-    let rust_contour_types: Vec<crate::types::native::contour::ContourType> =
+    let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
 
     let input_data_a_rust: InputData = input_data_a.try_into().map_err(|e| {
@@ -1111,7 +1111,7 @@ pub fn from_array_doublepair(
 ) -> PyResult<DoublePairResult> {
     let labels: Vec<String> = vec![]; // InputData carries its own labels
 
-    let rust_contour_types: Vec<crate::types::native::contour::ContourType> =
+    let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
 
     let input_data_a_rust: InputData = input_data_a.try_into().map_err(|e| {
@@ -1291,7 +1291,7 @@ pub fn from_array_singlepair(
 ) -> PyResult<PairResult> {
     let labels: Vec<String> = vec![]; // InputData carries its own labels
 
-    let rust_contour_types: Vec<crate::types::native::contour::ContourType> =
+    let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
 
     let input_data_a_rust: InputData = input_data_a.try_into().map_err(|e| {
@@ -1437,7 +1437,7 @@ pub fn from_array_single(
 ) -> PyResult<(PyGeometry, Vec<AlignLogTuple>)> {
     let labels: Vec<String> = vec![]; // InputData carries its own labels
 
-    let rust_contour_types: Vec<crate::types::native::contour::ContourType> =
+    let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
 
     let input_data_rust: InputData = input_data.try_into().map_err(|e| {
@@ -1614,7 +1614,7 @@ pub fn to_obj(
 #[pyfunction]
 #[pyo3(signature = (path))]
 pub fn read_centerline_vtp(path: &str) -> PyResult<PyCenterline> {
-    let cl = crate::intravascular::io::input::read_centerline_vtp(path)
+    let cl = multimodars::intravascular::io::input::read_centerline_vtp(path)
         .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("{e:#}")))?;
     Ok(PyCenterline::from(&cl))
 }
@@ -1652,124 +1652,9 @@ pub fn read_centerline_vtp(path: &str) -> PyResult<PyCenterline> {
 #[pyfunction]
 #[pyo3(signature = (centerline, path))]
 pub fn write_centerline_vtp(centerline: &PyCenterline, path: &str) -> PyResult<()> {
-    crate::intravascular::io::output::write_centerline_vtp(&centerline.to_rust_centerline(), path)
-        .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("{e:#}")))
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::intravascular::binding::entry::full_processing_rs;
-    use crate::intravascular::io::input::InputData;
-    use crate::types::native::contour::ContourType;
-    use std::collections::HashMap;
-
-    const REST: &str = "data/fixtures/ivus_rest";
-    const STRESS: &str = "data/fixtures/ivus_stress";
-
-    const LABELS: [&str; 4] = ["rest_dia", "rest_sys", "stress_dia", "stress_sys"];
-
-    fn lumen_only() -> Vec<ContourType> {
-        vec![ContourType::Lumen]
-    }
-
-    fn fast_full(
-        labels: Vec<String>,
-        input_path_a: Option<&str>,
-        input_path_b: Option<&str>,
-        input_data: [Option<InputData>; 4],
-    ) -> anyhow::Result<(String, String, String, String)> {
-        let [a, b, c, d] = input_data;
-        let (ab, cd, ac, bd, ..) = full_processing_rs(
-            labels,
-            (4.5, 4.5),
-            0.5,
-            20,
-            input_path_a,
-            input_path_b,
-            a,
-            b,
-            c,
-            d,
-            false,
-            0,
-            lumen_only(),
-            true,
-            "output/rest",
-            "output/stress",
-            "output/diastole",
-            "output/systole",
-            90.0,
-            90.0,
-            false,
-            false,
-            20,
-            false,
-            Vec::new(),
-        )?;
-        Ok((ab.label, cd.label, ac.label, bd.label))
-    }
-
-    fn build_input(dir: &str, diastole: bool, label: &str) -> InputData {
-        let mut names: HashMap<ContourType, &str> = HashMap::new();
-        names.insert(ContourType::Lumen, "lumen");
-        InputData::process_directory(dir, names, diastole, label).unwrap()
-    }
-
-    #[test]
-    fn test_file_full_labels() {
-        let labels = LABELS.iter().map(|s| s.to_string()).collect();
-        let (ab, cd, ac, bd) =
-            fast_full(labels, Some(REST), Some(STRESS), [None, None, None, None]).unwrap();
-
-        assert_eq!(ab, "rest_dia - rest_sys");
-        assert_eq!(cd, "stress_dia - stress_sys");
-        assert_eq!(ac, "rest_dia - stress_dia");
-        assert_eq!(bd, "rest_sys - stress_sys");
-    }
-
-    #[test]
-    fn test_array_full_labels() {
-        let input_a = build_input(REST, true, "rest_dia");
-        let input_b = build_input(REST, false, "rest_sys");
-        let input_c = build_input(STRESS, true, "stress_dia");
-        let input_d = build_input(STRESS, false, "stress_sys");
-
-        let (ab, cd, ac, bd) = fast_full(
-            vec![],
-            None,
-            None,
-            [Some(input_a), Some(input_b), Some(input_c), Some(input_d)],
-        )
-        .unwrap();
-
-        assert_eq!(ab, "rest_dia - rest_sys");
-        assert_eq!(cd, "stress_dia - stress_sys");
-        assert_eq!(ac, "rest_dia - stress_dia");
-        assert_eq!(bd, "rest_sys - stress_sys");
-    }
-
-    #[test]
-    fn test_file_and_array_full_same_labels() {
-        let labels = LABELS.iter().map(|s| s.to_string()).collect();
-        let (file_ab, file_cd, file_ac, file_bd) =
-            fast_full(labels, Some(REST), Some(STRESS), [None, None, None, None]).unwrap();
-
-        let input_a = build_input(REST, true, "rest_dia");
-        let input_b = build_input(REST, false, "rest_sys");
-        let input_c = build_input(STRESS, true, "stress_dia");
-        let input_d = build_input(STRESS, false, "stress_sys");
-
-        let (arr_ab, arr_cd, arr_ac, arr_bd) = fast_full(
-            vec![],
-            None,
-            None,
-            [Some(input_a), Some(input_b), Some(input_c), Some(input_d)],
-        )
-        .unwrap();
-
-        assert_eq!(file_ab, arr_ab);
-        assert_eq!(file_cd, arr_cd);
-        assert_eq!(file_ac, arr_ac);
-        assert_eq!(file_bd, arr_bd);
-    }
+    multimodars::intravascular::io::output::write_centerline_vtp(
+        &centerline.to_rust_centerline(),
+        path,
+    )
+    .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(format!("{e:#}")))
 }

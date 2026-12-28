@@ -1,5 +1,7 @@
-use crate::types::binding::PyContour;
-use crate::types::native::{Contour, DiscretizedBranch, DiscretizedVesselTree, ReferenceTriplet};
+use crate::types::PyContour;
+use multimodars::types::native::{
+    Contour, DiscretizedBranch, DiscretizedVesselTree, ReferenceTriplet,
+};
 use pyo3::prelude::*;
 use std::collections::BTreeMap;
 

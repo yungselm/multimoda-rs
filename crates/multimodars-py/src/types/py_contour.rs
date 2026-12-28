@@ -1,5 +1,5 @@
 use super::py_contour_point::PyContourPoint;
-use crate::types::native::{Contour, ContourPoint, ContourType, Transform};
+use multimodars::types::native::{Contour, ContourPoint, ContourType, Transform};
 use pyo3::prelude::*;
 
 /// Python representation of a 3D contour.

@@ -1,6 +1,6 @@
 use super::py_centerline_point::PyCenterlinePoint;
 use super::py_contour_point::PyContourPoint;
-use crate::types::native::{Centerline, ContourPoint, Spacing};
+use multimodars::types::native::{Centerline, ContourPoint, Spacing};
 use pyo3::prelude::*;
 
 /// Python representation of a vessel centerline.

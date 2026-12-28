@@ -1,5 +1,5 @@
 use super::py_contour_point::PyContourPoint;
-use crate::types::native::{CenterlinePoint, ContourPoint};
+use multimodars::types::native::{CenterlinePoint, ContourPoint};
 use nalgebra::Vector3;
 use pyo3::prelude::*;
 

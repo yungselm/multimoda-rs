@@ -10,7 +10,7 @@
 
 # Rust core: mesh cutting and labelled-mesh operations
 
-`cut_mesh_at_contour` ([src/ccta/binding/discretizing.rs](src/ccta/binding/discretizing.rs)) returns a
+`cut_mesh_at_contour` ([crates/multimodars-py/src/ccta/discretizing.rs](crates/multimodars-py/src/ccta/discretizing.rs)) returns a
 7-tuple of internal bookkeeping (`old_to_new`, `ring`, `centroid`, `cap_faces`, ...) that
 Python finishes: label remapping, majority-neighbour labels for new vertices and cap extraction in
 `cut_labelled_mesh` ([multimodars/ccta/_cutting.py](multimodars/ccta/_cutting.py)), shared by

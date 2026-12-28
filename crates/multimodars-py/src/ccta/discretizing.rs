@@ -2,10 +2,10 @@
 //! cross-sections with its reference points, and for cutting the mesh at its planes.
 use std::collections::BTreeMap;
 
-use crate::ccta::discretizing;
-use crate::ccta::discretizing::cutting;
-use crate::types::binding::{PyCenterline, PyContour, PyDiscretizedVesselTree};
-use crate::types::native::DiscretizedVesselTree;
+use crate::types::{PyCenterline, PyContour, PyDiscretizedVesselTree};
+use multimodars::ccta::discretizing;
+use multimodars::ccta::discretizing::cutting;
+use multimodars::types::native::DiscretizedVesselTree;
 use pyo3::prelude::*;
 
 type Point3D = (f64, f64, f64);

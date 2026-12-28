@@ -1,7 +1,7 @@
 use super::py_contour::PyContour;
 use super::py_contour_point::PyContourPoint;
 use super::py_structure::PyStructure;
-use crate::types::native::{ContourPoint, ContourType, Frame, Transform};
+use multimodars::types::native::{ContourPoint, ContourType, Frame, Transform};
 use pyo3::prelude::*;
 use std::collections::HashMap;
 

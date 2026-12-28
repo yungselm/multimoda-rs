@@ -26,6 +26,8 @@ requires = ["maturin>=1.7,<2.0"]
 build-backend = "maturin"
 
 [tool.maturin]
+manifest-path = "crates/multimodars-py/Cargo.toml"
+module-name = "multimodars.multimodars"
 features = ["pyo3/extension-module"]
 exclude = ["examples/**", "docs/**"]
 

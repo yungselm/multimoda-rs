@@ -1,7 +1,7 @@
-use crate::intravascular::centerline_align::{
+use crate::types::{PyCenterline, PyContourType, PyGeometry, PyGeometryPair};
+use multimodars::intravascular::centerline_align::{
     align_combined_rs, align_manual_rs, align_three_point_rs,
 };
-use crate::types::binding::{PyCenterline, PyContourType, PyGeometry, PyGeometryPair};
 use pyo3::prelude::*;
 
 /// Align a geometry (or geometry pair) to the centerline using three reference points.
@@ -99,7 +99,7 @@ pub fn align_three_point(
     case_name: &str,
     align_wall_anomalous: bool,
 ) -> PyResult<(Py<PyAny>, f64, f64)> {
-    let rust_contour_types: Vec<crate::types::native::contour::ContourType> =
+    let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
     let cl_rs = centerline.to_rust_centerline();
     let angle_step = angle_step_deg.to_radians();
@@ -241,7 +241,7 @@ pub fn align_manual(
     case_name: &str,
     align_wall_anomalous: bool,
 ) -> PyResult<(Py<PyAny>, f64, f64)> {
-    let rust_contour_types: Vec<crate::types::native::contour::ContourType> =
+    let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
     let cl_rs = centerline.to_rust_centerline();
 
@@ -413,7 +413,7 @@ pub fn align_combined(
     case_name: &str,
     align_wall_anomalous: bool,
 ) -> PyResult<(Py<PyAny>, f64, f64)> {
-    let rust_contour_types: Vec<crate::types::native::contour::ContourType> =
+    let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
     let cl_rs = centerline.to_rust_centerline();
     let angle_step = angle_step_deg.to_radians();

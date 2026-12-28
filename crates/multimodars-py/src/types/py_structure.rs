@@ -1,5 +1,5 @@
 use super::py_contour_point::PyContourPoint;
-use crate::types::native::{ContourPoint, Structure, StructureKind, Transform};
+use multimodars::types::native::{ContourPoint, Structure, StructureKind, Transform};
 use pyo3::prelude::*;
 
 /// Python representation of a non-pipe structure of one frame.
