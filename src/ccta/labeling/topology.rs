@@ -55,6 +55,29 @@ pub(crate) fn connected_components(
     components
 }
 
+/// The largest mesh-connected part of `vertices`, ascending. Of parts of the same size the one
+/// with the lowest vertex is kept. Fewer than two vertices come back as they are.
+pub fn largest_component(
+    adjacency: &HashMap<usize, HashSet<usize>>,
+    vertices: &[usize],
+) -> Vec<usize> {
+    if vertices.len() < 2 {
+        return vertices.to_vec();
+    }
+    let subset: HashSet<usize> = vertices.iter().copied().collect();
+    let mut largest: Vec<usize> = connected_components(adjacency, &subset)
+        .into_iter()
+        .map(|component| {
+            let mut component: Vec<usize> = component.into_iter().collect();
+            component.sort_unstable();
+            component
+        })
+        .min_by(|a, b| b.len().cmp(&a.len()).then(a[0].cmp(&b[0])))
+        .unwrap_or_default();
+    largest.dedup();
+    largest
+}
+
 /// The largest mesh-connected component of `points` (vertex coordinates, matched exactly).
 /// `points` with fewer than 2 entries, or matching no vertex, come back unchanged.
 pub fn keep_largest_connected_component(
@@ -82,4 +105,50 @@ pub fn keep_largest_connected_component(
         .max_by_key(|c| c.len())
         .map(|largest| largest.into_iter().map(|i| vertices[i]).collect())
         .unwrap_or(points)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 3x3 grid, vertex `i` at column `i % 3` and row `i / 3`, two triangles per square.
+    fn grid_adjacency() -> HashMap<usize, HashSet<usize>> {
+        build_adjacency_map(&[
+            [0, 1, 3],
+            [1, 4, 3],
+            [1, 2, 4],
+            [2, 5, 4],
+            [3, 4, 6],
+            [4, 7, 6],
+            [4, 5, 7],
+            [5, 8, 7],
+        ])
+    }
+
+    #[test]
+    fn test_largest_component_drops_an_island() {
+        // 8 only touches 5 and 7, which are not among the vertices.
+        assert_eq!(
+            largest_component(&grid_adjacency(), &[0, 1, 3, 4, 8]),
+            [0, 1, 3, 4]
+        );
+    }
+
+    #[test]
+    fn test_largest_component_keeps_a_connected_set() {
+        assert_eq!(largest_component(&grid_adjacency(), &[0, 1, 3]), [0, 1, 3]);
+    }
+
+    #[test]
+    fn test_largest_component_of_few_vertices_is_unchanged() {
+        assert_eq!(largest_component(&grid_adjacency(), &[]), [] as [usize; 0]);
+        assert_eq!(largest_component(&grid_adjacency(), &[8]), [8]);
+    }
+
+    #[test]
+    fn test_largest_component_prefers_the_lowest_vertex_on_a_tie() {
+        // 0 and 8 are not connected, and neither is a vertex off the mesh.
+        assert_eq!(largest_component(&grid_adjacency(), &[8, 0]), [0]);
+        assert_eq!(largest_component(&grid_adjacency(), &[40, 50]), [40]);
+    }
 }

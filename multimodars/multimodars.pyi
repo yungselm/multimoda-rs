@@ -1112,6 +1112,32 @@ def find_aortic_wall_scaling(
     ref_pt_coronary: tuple[float, float, float],
     aortic_pts: list[tuple[float, float, float]],
 ) -> float: ...
+def label_geometry(
+    mesh: object,
+    centerline_aorta: PyCenterline,
+    centerline_rca: PyCenterline,
+    centerline_lca: PyCenterline,
+    acute_takeoff_rca: bool = ...,
+    acute_takeoff_lca: bool = ...,
+    range_mm_takeoff_rca: float = ...,
+    range_mm_takeoff_lca: float = ...,
+    step_size_mm: float = ...,
+    bounding_sphere_radius_mm_rca: float = ...,
+    bounding_sphere_radius_mm_lca: float = ...,
+    tolerance_float: float = ...,
+) -> dict: ...
+def label_branches(
+    centerline: PyCenterline,
+    results: dict,
+    vessel: str | None = ...,
+    bounding_sphere_radius_mm: float = ...,
+) -> dict: ...
+def label_anomalous_region(
+    centerline: PyCenterline,
+    frames: list[PyFrame],
+    results: dict,
+    branch_id: int = ...,
+) -> dict: ...
 def find_centerline_bounded_points(
     centerline: PyCenterline,
     points: list[tuple[float, float, float]],

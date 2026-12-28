@@ -1,24 +1,14 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
-import numpy as np
 import trimesh
-from scipy.spatial import cKDTree
 
 from ...io.read_geometrical import read_mesh
-from ...multimodars import (
-    PyCenterline,
-    clean_outlier_points,
-    final_reclassification,
-    find_aortic_points,
-    find_centerline_bounded_points,
-    find_points_by_cl_region,
-    keep_largest_connected_component,
-    remove_occluded_points,
-)
-from .._results import branches_key, vessel_branches, vessel_of_centerline
+from ...multimodars import PyCenterline
+from ...multimodars import label_anomalous_region as _label_anomalous_region
+from ...multimodars import label_branches as _label_branches
+from ...multimodars import label_geometry as _label_geometry
 from ..debug_plots import plot_results_key
 
 
@@ -128,113 +118,24 @@ def label_geometry(
             print(f"Error reading CCTA mesh from {path_ccta_geometry}: {e}")
             raise
 
-    points_list = [tuple(vertex) for vertex in mesh.vertices.tolist()]
-    mesh_faces_list = mesh.faces.tolist()
-
-    # Rust implementation using a rolling sphere with fixed radius
-    rca_points_found = find_centerline_bounded_points(
-        centerline=centerline_rca,
-        points=points_list,
-        radius=bounding_sphere_radius_mm_rca,
+    results = _label_geometry(
+        mesh,
+        centerline_aorta,
+        centerline_rca,
+        centerline_lca,
+        acute_takeoff_rca=acute_takeoff_rca,
+        acute_takeoff_lca=acute_takeoff_lca,
+        range_mm_takeoff_rca=range_mm_takeoff_rca,
+        range_mm_takeoff_lca=range_mm_takeoff_lca,
+        step_size_mm=step_size_mm,
+        bounding_sphere_radius_mm_rca=bounding_sphere_radius_mm_rca,
+        bounding_sphere_radius_mm_lca=bounding_sphere_radius_mm_lca,
+        tolerance_float=tolerance_float,
     )
-    lca_points_found = find_centerline_bounded_points(
-        centerline=centerline_lca,
-        points=points_list,
-        radius=bounding_sphere_radius_mm_lca,
-    )
-
-    print(f"\nRCA points found: {len(rca_points_found)}")
-    print(f"LCA points found: {len(lca_points_found)}")
-
-    # With an acute take-off the coronary runs along the aortic wall, so its
-    # bounding spheres also pick up wall vertices: remove those hidden from the
-    # centerlines.
-    rca_removed_points: list[tuple[float, float, float]] = []
-    lca_removed_points: list[tuple[float, float, float]] = []
-    final_rca_points_found, final_lca_points_found = rca_points_found, lca_points_found
-    if acute_takeoff_rca:
-        final_rca_points_found, rca_removed_points = remove_occluded_points(
-            points_list,
-            mesh_faces_list,
-            rca_points_found,
-            centerline_rca,
-            centerline_aorta,
-            range_mm_takeoff_rca,
-            step_size_mm=step_size_mm,
-            tol=tolerance_float,
-        )
-        print(f"RCA: relabeled {len(rca_removed_points)} points in intramural course")
-    if acute_takeoff_lca:
-        final_lca_points_found, lca_removed_points = remove_occluded_points(
-            points_list,
-            mesh_faces_list,
-            lca_points_found,
-            centerline_lca,
-            centerline_aorta,
-            range_mm_takeoff_lca,
-            step_size_mm=step_size_mm,
-            tol=tolerance_float,
-        )
-        print(f"LCA: relabeled {len(lca_removed_points)} points in intramural course")
-
-    print("\nRemoving LCA and RCA island points...")
-    aortic_points = find_aortic_points(
-        points_list, final_rca_points_found, final_lca_points_found
-    )
-    print(f"length before: {len(final_lca_points_found + final_rca_points_found)}")
-    final_lca_points, final_aortic_points = clean_outlier_points(
-        final_lca_points_found, aortic_points, 2.0, 0.4
-    )  # based on patient data, only precleaning anyways, rest done by final_reclassification
-    final_rca_points, _ = clean_outlier_points(
-        final_rca_points_found, final_aortic_points, 2.0, 0.4
-    )
-    final_aortic_points = find_aortic_points(
-        points_list, final_rca_points, final_lca_points
-    )
-    # add also the rca_removed points and lca_removed points to aortic points
-    final_aortic_points = list(
-        set(final_aortic_points) | set(rca_removed_points) | set(lca_removed_points)
-    )
-    print(f"length after: {len(final_lca_points + final_rca_points)}")
-
-    results: dict[str, Any] = {
-        "mesh": mesh,
-        "aorta_points": final_aortic_points,
-        "rca_points": final_rca_points,
-        "lca_points": final_lca_points,
-        "rca_removed_points": rca_removed_points,
-        "lca_removed_points": lca_removed_points,
-    }
-
-    # final reclassification based on adjacency map
-    print("\nApplying final reclassification based on adjacency map...")
-    aorta_pts, rca_pts, lca_pts, rca_removed_pts, lca_removed_pts = (
-        final_reclassification(
-            points_list,
-            mesh_faces_list,
-            results["rca_points"],
-            results["lca_points"],
-            results["rca_removed_points"],
-            results["lca_removed_points"],
-        )
-    )
-    new_results: dict[str, Any] = {
-        "mesh": mesh,
-        "aorta_points": aorta_pts,
-        "rca_points": rca_pts,
-        "lca_points": lca_pts,
-        "rca_removed_points": rca_removed_pts,
-        "lca_removed_points": lca_removed_pts,
-    }
-    print(f"aorta_points:{len(new_results['aorta_points'])}")
-    print(f"rca_points:{len(new_results['rca_points'])}")
-    print(f"lca_points:{len(new_results['lca_points'])}")
-    print(f"rca_removed_points:{len(new_results['rca_removed_points'])}")
-    print(f"lca_removed_points:{len(new_results['lca_removed_points'])}")
 
     if control_plot:
         plot_results_key(
-            new_results,
+            results,
             aorta_points=True,
             rca_points=True,
             lca_points=True,
@@ -247,7 +148,7 @@ def label_geometry(
             cl_aorta=centerline_aorta,
         )
 
-    return new_results
+    return results
 
 
 def label_anomalous_region(
@@ -308,94 +209,7 @@ def label_anomalous_region(
         If the branches were not labelled, *branch_id* is not a labelled
         branch, or the labels hold branches *centerline* does not have.
     """
-    vessel = vessel_of_centerline(results, centerline)
-    branches = vessel_branches(results, vessel)
-    if branch_id not in branches:
-        raise ValueError(
-            f"branch {branch_id} is not labelled for {vessel.upper()} "
-            f"(branches {sorted(branches)})"
-        )
-    unknown = sorted(set(branches) - set(centerline.branch_ids()))
-    if unknown:
-        raise ValueError(
-            f"{vessel.upper()} branches {unknown} are not in the centerline. Pass the "
-            "centerline the branches were labelled with, not get_branch(...)"
-        )
-
-    (
-        proximal_points_raw,
-        distal_points_raw,
-        anomalous_points_raw,
-        off_path_points,
-    ) = find_points_by_cl_region(centerline, branch_id, frames, branches)
-
-    # find_points_by_cl_region goes by distance alone, so a region can include
-    # points not mesh-connected to its main cluster: keep the largest component.
-    mesh = results["mesh"]
-    vertices = [tuple(v) for v in mesh.vertices.tolist()]
-    faces = mesh.faces.tolist()
-    proximal_points = keep_largest_connected_component(
-        vertices, faces, proximal_points_raw
-    )
-    distal_points = keep_largest_connected_component(vertices, faces, distal_points_raw)
-    anomalous_points = keep_largest_connected_component(
-        vertices, faces, anomalous_points_raw
-    )
-
-    # Island points dropped above are still nominally part of the vessel's
-    # labels, which would otherwise keep them out of the aorta_points complement
-    # below, stranding them in no region at all, so no scaling step ever touches
-    # them.  Reassign them fully to aorta by removing them from the vessel's
-    # labels too, mirroring how final_reclassification's Logic A reassigns
-    # isolated vertices to aorta rather than leaving them ambiguous.
-    dropped_points = (
-        (set(proximal_points_raw) - set(proximal_points))
-        | (set(distal_points_raw) - set(distal_points))
-        | (set(anomalous_points_raw) - set(anomalous_points))
-    )
-    points_key = f"{vessel}_points"
-    if dropped_points:
-        results[points_key] = [
-            p for p in results[points_key] if p not in dropped_points
-        ]
-        results[branches_key(vessel)] = {
-            k: [p for p in pts if p not in dropped_points]
-            for k, pts in branches.items()
-        }
-        print(
-            f"  {len(dropped_points)} island point(s) reassigned from "
-            f"'{points_key}' sub-regions to aorta_points"
-        )
-
-    results["proximal_points"] = proximal_points
-    results["distal_points"] = distal_points
-    results["anomalous_points"] = anomalous_points
-    results["off_path_points"] = off_path_points
-
-    # The occlusion-removed points are excluded too: label_geometry returns them
-    # as their own classes, disjoint from aorta_points, and callers that want the
-    # whole aortic wall add them explicitly (aorta_points + rca_removed_points).
-    non_aorta = (
-        set(results.get("rca_points", []))
-        | set(results.get("lca_points", []))
-        | set(results.get("rca_removed_points", []))
-        | set(results.get("lca_removed_points", []))
-        | set(proximal_points)
-        | set(distal_points)
-        | set(anomalous_points)
-    )
-    results["aorta_points"] = [
-        tuple(v) for v in results["mesh"].vertices if tuple(v) not in non_aorta
-    ]
-
-    print(
-        f"\nApplying anomalous labeling on {vessel.upper()} branch {branch_id} "
-        "based on aligned intravascular frames..."
-    )
-    print(f"proximal_points: {len(results['proximal_points'])}")
-    print(f"distal_points: {len(results['distal_points'])}")
-    print(f"anomalous_points: {len(results['anomalous_points'])}")
-    print(f"off_path_points: {len(results['off_path_points'])}")
+    results = _label_anomalous_region(centerline, frames, results, branch_id)
 
     if debug_plot:
         plot_results_key(
@@ -451,47 +265,4 @@ def label_branches(
         the list of its vertices.  The lists partition
         ``results["{vessel}_points"]``.
     """
-    if vessel is None:
-        vessel = vessel_of_centerline(results, centerline)
-    points = results[f"{vessel}_points"]
-    ids = centerline.branch_ids()
-    parents = centerline.branch_parents()
-
-    def depth(k: int) -> int:
-        d = 0
-        while (p := parents[k]) is not None:
-            d, k = d + 1, p
-        return d
-
-    claims: dict[tuple, list[int]] = {}
-    for k in ids:
-        found = find_centerline_bounded_points(
-            centerline.get_branch(k), points, bounding_sphere_radius_mm
-        )
-        for p in found:
-            claims.setdefault(tuple(p), []).append(k)
-
-    pts = np.asarray(points, dtype=np.float64).reshape(-1, 3)
-
-    def distance_to_branch(k: int) -> np.ndarray:
-        axis = np.asarray(centerline.get_branch(k).points_as_tuples())
-        return cKDTree(axis).query(pts)[0]
-
-    distance = {k: distance_to_branch(k) for k in ids}
-    depths = {k: depth(k) for k in ids}
-
-    branches: dict[int, list] = {k: [] for k in ids}
-    for i, p in enumerate(points):
-        candidates = claims.get(tuple(p))
-        if candidates:
-            owner = min(candidates, key=lambda k: (depths[k], distance[k][i]))
-        else:
-            owner = min(ids, key=lambda k: distance[k][i])
-        branches[owner].append(p)
-    results[branches_key(vessel)] = branches
-
-    print(f"\nBranch labeling for '{vessel}_points':")
-    for k, branch_points in branches.items():
-        print(f"  branch {k}: {len(branch_points)}")
-
-    return results
+    return _label_branches(centerline, results, vessel, bounding_sphere_radius_mm)

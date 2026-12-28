@@ -1,0 +1,63 @@
+//! Hands the messages of the core to Python.
+
+use multimodars::report::Report;
+use pyo3::exceptions::PyUserWarning;
+use pyo3::prelude::*;
+use std::ffi::CString;
+
+/// Prints what the core did with Python's `print` and raises what looked wrong to it as a
+/// `UserWarning`, so that both show up where Python output does (a notebook, pytest).
+///
+/// A message can fail, e.g. a warning that the user's filters turn into an error. The first
+/// such error is kept for [`PyReport::finish`], later messages are dropped.
+pub struct PyReport<'py> {
+    py: Python<'py>,
+    error: Option<PyErr>,
+}
+
+impl<'py> PyReport<'py> {
+    pub fn new(py: Python<'py>) -> Self {
+        Self { py, error: None }
+    }
+
+    /// The result of the computation, unless it or one of its messages failed.
+    pub fn finish<T>(self, result: Result<T, String>) -> PyResult<T> {
+        let value = result.map_err(pyo3::exceptions::PyValueError::new_err)?;
+        match self.error {
+            Some(error) => Err(error),
+            None => Ok(value),
+        }
+    }
+
+    fn keep(&mut self, sent: PyResult<()>) {
+        if let Err(error) = sent {
+            self.error.get_or_insert(error);
+        }
+    }
+}
+
+impl Report for PyReport<'_> {
+    fn info(&mut self, message: &str) {
+        if self.error.is_some() {
+            return;
+        }
+        let printed = self
+            .py
+            .import("builtins")
+            .and_then(|builtins| builtins.getattr("print"))
+            .and_then(|print| print.call1((message,)))
+            .map(|_| ());
+        self.keep(printed);
+    }
+
+    fn warn(&mut self, message: &str) {
+        if self.error.is_some() {
+            return;
+        }
+        // A message cannot hold a NUL byte as a C string.
+        let text = CString::new(message.replace('\0', " ")).unwrap_or_default();
+        let category = self.py.get_type::<PyUserWarning>();
+        let warned = PyErr::warn(self.py, &category, &text, 1);
+        self.keep(warned);
+    }
+}

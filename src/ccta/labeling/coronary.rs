@@ -398,32 +398,7 @@ pub fn final_reclassification(
         }
     }
 
-    let adjacency = build_adjacency_map(faces);
-
-    let mut new_labels = labels.clone();
-
-    // LOGIC A: minority components of a label - excluding the single largest,
-    // presumed the legitimate main body - are reclassified to a neighbouring
-    // label when their external boundary is >70% that label. Generalizes the
-    // original per-vertex "isolated same-label neighbour" check to whole
-    // mesh-connected islands (a single-vertex island is the size-1 special
-    // case), symmetric to Logic B below.
-    reclassify_minority_components(&adjacency, &labels, &mut new_labels, 0, &[1, 2]); // aorta islands -> RCA/LCA
-    reclassify_minority_components(&adjacency, &labels, &mut new_labels, 1, &[0]); // RCA islands -> aorta
-    reclassify_minority_components(&adjacency, &labels, &mut new_labels, 2, &[0]); // LCA islands -> aorta
-
-    // LOGIC B: a removed RCA/LCA point is restored via majority-vote label
-    // propagation from the mesh boundary - starting from each point's own
-    // directly-adjacent real RCA/LCA vs "other" neighbours and spreading
-    // inward round by round, so points near the true RCA border resolve to
-    // RCA while points on the far, aorta-facing side of the SAME connected
-    // removed patch correctly stay removed, without needing the whole patch
-    // to share one aggregate majority. Ties (a point receiving equal
-    // evidence from both sides in the same round) stay removed - the
-    // conservative default. A single directly-resolved vertex is the
-    // zero-propagation-rounds special case.
-    restore_removed_by_propagation(&adjacency, &labels, &mut new_labels, 3, 1);
-    restore_removed_by_propagation(&adjacency, &labels, &mut new_labels, 4, 2);
+    let new_labels = reclassify_labels(faces, &labels);
 
     let mut result = ReclassifiedLabels {
         aorta_points: Vec::new(),
@@ -443,6 +418,50 @@ pub fn final_reclassification(
         }
     }
     result
+}
+
+/// Label of a vertex in [`reclassify_labels`]: aorta.
+pub const LABEL_AORTA: u8 = 0;
+/// RCA.
+pub const LABEL_RCA: u8 = 1;
+/// LCA.
+pub const LABEL_LCA: u8 = 2;
+/// Taken from the RCA by the occlusion removal.
+pub const LABEL_RCA_REMOVED: u8 = 3;
+/// Taken from the LCA by the occlusion removal.
+pub const LABEL_LCA_REMOVED: u8 = 4;
+
+/// The adjacency rules of [`final_reclassification`] on one label per vertex (`LABEL_*`),
+/// indexed like the vertices `faces` refer to.
+pub fn reclassify_labels(faces: &[[usize; 3]], labels: &[u8]) -> Vec<u8> {
+    let adjacency = build_adjacency_map(faces);
+
+    let mut new_labels = labels.to_vec();
+
+    // LOGIC A: minority components of a label - excluding the single largest,
+    // presumed the legitimate main body - are reclassified to a neighbouring
+    // label when their external boundary is >70% that label. Generalizes the
+    // original per-vertex "isolated same-label neighbour" check to whole
+    // mesh-connected islands (a single-vertex island is the size-1 special
+    // case), symmetric to Logic B below.
+    reclassify_minority_components(&adjacency, labels, &mut new_labels, 0, &[1, 2]); // aorta islands -> RCA/LCA
+    reclassify_minority_components(&adjacency, labels, &mut new_labels, 1, &[0]); // RCA islands -> aorta
+    reclassify_minority_components(&adjacency, labels, &mut new_labels, 2, &[0]); // LCA islands -> aorta
+
+    // LOGIC B: a removed RCA/LCA point is restored via majority-vote label
+    // propagation from the mesh boundary - starting from each point's own
+    // directly-adjacent real RCA/LCA vs "other" neighbours and spreading
+    // inward round by round, so points near the true RCA border resolve to
+    // RCA while points on the far, aorta-facing side of the SAME connected
+    // removed patch correctly stay removed, without needing the whole patch
+    // to share one aggregate majority. Ties (a point receiving equal
+    // evidence from both sides in the same round) stay removed - the
+    // conservative default. A single directly-resolved vertex is the
+    // zero-propagation-rounds special case.
+    restore_removed_by_propagation(&adjacency, labels, &mut new_labels, 3, 1);
+    restore_removed_by_propagation(&adjacency, labels, &mut new_labels, 4, 2);
+
+    new_labels
 }
 
 /// External boundary of `component`: every mesh-adjacent vertex not itself in

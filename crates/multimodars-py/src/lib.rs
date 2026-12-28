@@ -3,6 +3,7 @@
 
 mod ccta;
 mod intravascular;
+mod report;
 mod types;
 
 use crate::intravascular as binding;

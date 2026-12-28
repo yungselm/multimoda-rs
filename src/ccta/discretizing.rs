@@ -11,6 +11,7 @@ use std::collections::HashSet;
 
 type Coords3 = (f64, f64, f64);
 
+#[derive(Debug, Clone, PartialEq)]
 pub struct SurfaceMesh {
     pub vertices: Vec<Vector3<f64>>,
     pub faces: Vec<[usize; 3]>,

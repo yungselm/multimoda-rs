@@ -2,9 +2,16 @@
 //! branches and the pullback segment. The mesh itself is not changed.
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use super::results::{labeled_mesh, new_results, surface_mesh, write_labels, Labels};
+use crate::report::PyReport;
 use crate::types::{PyCenterline, PyFrame};
-use multimodars::ccta::labeling::{coronary, pullback, topology};
+use multimodars::ccta::labeled_mesh::Vessel;
+use multimodars::ccta::labeling::{
+    self, coronary, pullback, topology, CoronarySettings, LabelSettings,
+};
+use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::PyDict;
 
 type Point3D = (f64, f64, f64);
 /// (aorta, lca, rca, lca_removed, rca_removed) point lists.
@@ -19,6 +26,9 @@ type FiveRegionPointLists = (
 type PointLists4 = (Vec<Point3D>, Vec<Point3D>, Vec<Point3D>, Vec<Point3D>);
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(label_geometry, m)?)?;
+    m.add_function(wrap_pyfunction!(label_branches, m)?)?;
+    m.add_function(wrap_pyfunction!(label_anomalous_region, m)?)?;
     m.add_function(wrap_pyfunction!(find_centerline_bounded_points, m)?)?;
     m.add_function(wrap_pyfunction!(remove_occluded_points, m)?)?;
     m.add_function(wrap_pyfunction!(find_aortic_points, m)?)?;
@@ -28,6 +38,146 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(build_adjacency_map, m)?)?;
     m.add_function(wrap_pyfunction!(keep_largest_connected_component, m)?)?;
     Ok(())
+}
+
+/// Label the vertices of a mesh as aorta, RCA or LCA.
+///
+/// The computation behind :func:`multimodars.label_geometry`, which loads the mesh and
+/// documents the parameters.
+///
+/// Parameters
+/// ----------
+/// mesh : trimesh.Trimesh
+///     The CCTA surface mesh.
+/// centerline_aorta, centerline_rca, centerline_lca : PyCenterline
+///     Prepared centerlines.
+///
+/// Returns
+/// -------
+/// dict
+///     ``"mesh"`` (the object passed in) and the vertex lists ``"aorta_points"``,
+///     ``"rca_points"``, ``"lca_points"``, ``"rca_removed_points"`` and
+///     ``"lca_removed_points"``, each in the order of the mesh vertices.
+#[pyfunction]
+#[pyo3(signature = (
+    mesh, centerline_aorta, centerline_rca, centerline_lca,
+    acute_takeoff_rca = false, acute_takeoff_lca = false,
+    range_mm_takeoff_rca = 60.0, range_mm_takeoff_lca = 60.0,
+    step_size_mm = 1.0,
+    bounding_sphere_radius_mm_rca = 3.0, bounding_sphere_radius_mm_lca = 3.0,
+    tolerance_float = 1e-6,
+))]
+pub fn label_geometry<'py>(
+    py: Python<'py>,
+    mesh: &Bound<'py, PyAny>,
+    centerline_aorta: &PyCenterline,
+    centerline_rca: &PyCenterline,
+    centerline_lca: &PyCenterline,
+    acute_takeoff_rca: bool,
+    acute_takeoff_lca: bool,
+    range_mm_takeoff_rca: f64,
+    range_mm_takeoff_lca: f64,
+    step_size_mm: f64,
+    bounding_sphere_radius_mm_rca: f64,
+    bounding_sphere_radius_mm_lca: f64,
+    tolerance_float: f64,
+) -> PyResult<Bound<'py, PyDict>> {
+    let settings = LabelSettings {
+        rca: CoronarySettings {
+            sphere_radius_mm: bounding_sphere_radius_mm_rca,
+            acute_takeoff: acute_takeoff_rca,
+            takeoff_range_mm: range_mm_takeoff_rca,
+        },
+        lca: CoronarySettings {
+            sphere_radius_mm: bounding_sphere_radius_mm_lca,
+            acute_takeoff: acute_takeoff_lca,
+            takeoff_range_mm: range_mm_takeoff_lca,
+        },
+        step_size_mm,
+        tolerance: tolerance_float,
+    };
+    let mut report = PyReport::new(py);
+    let labeled = labeling::label_geometry(
+        surface_mesh(mesh)?,
+        &centerline_aorta.to_rust_centerline(),
+        &centerline_rca.to_rust_centerline(),
+        &centerline_lca.to_rust_centerline(),
+        &settings,
+        &mut report,
+    );
+    new_results(mesh, &report.finish(labeled)?)
+}
+
+/// Split a coronary's vertices into one label per centerline branch.
+///
+/// The computation behind :func:`multimodars.label_branches`, which documents the
+/// parameters. ``results`` is changed in place and returned.
+#[pyfunction]
+#[pyo3(signature = (centerline, results, vessel = None, bounding_sphere_radius_mm = 3.0))]
+pub fn label_branches<'py>(
+    py: Python<'py>,
+    centerline: &PyCenterline,
+    results: Bound<'py, PyDict>,
+    vessel: Option<&str>,
+    bounding_sphere_radius_mm: f64,
+) -> PyResult<Bound<'py, PyDict>> {
+    let vessel = match vessel {
+        None => None,
+        Some(name) => {
+            let vessel = Vessel::from_name(name).ok_or_else(|| {
+                PyValueError::new_err(format!("vessel must be 'rca' or 'lca', got '{name}'"))
+            })?;
+            if !results.contains(vessel.points_region())? {
+                return Err(PyKeyError::new_err(vessel.points_region()));
+            }
+            Some(vessel)
+        }
+    };
+    let mut labeled = labeled_mesh(&results)?;
+    let before = Labels::of(&labeled);
+    let mut report = PyReport::new(py);
+    let labelled = labeling::label_branches(
+        &mut labeled,
+        &centerline.to_rust_centerline(),
+        vessel,
+        bounding_sphere_radius_mm,
+        &mut report,
+    );
+    report.finish(labelled)?;
+    write_labels(&results, &before, &labeled)?;
+    Ok(results)
+}
+
+/// Split the pullback branch into proximal, anomalous and distal regions.
+///
+/// The computation behind :func:`multimodars.label_anomalous_region`, which documents the
+/// parameters. ``results`` is changed in place and returned.
+#[pyfunction]
+#[pyo3(signature = (centerline, frames, results, branch_id = 0))]
+pub fn label_anomalous_region<'py>(
+    py: Python<'py>,
+    centerline: &PyCenterline,
+    frames: Vec<PyFrame>,
+    results: Bound<'py, PyDict>,
+    branch_id: u32,
+) -> PyResult<Bound<'py, PyDict>> {
+    let frames: Vec<multimodars::types::native::frame::Frame> = frames
+        .into_iter()
+        .map(|f| f.to_rust_frame())
+        .collect::<Result<_, _>>()?;
+    let mut labeled = labeled_mesh(&results)?;
+    let before = Labels::of(&labeled);
+    let mut report = PyReport::new(py);
+    let labelled = labeling::label_anomalous_region(
+        &mut labeled,
+        &centerline.to_rust_centerline(),
+        &frames,
+        branch_id,
+        &mut report,
+    );
+    report.finish(labelled)?;
+    write_labels(&results, &before, &labeled)?;
+    Ok(results)
 }
 
 /// Find points bounded by spheres along a coronary vessel centerline.

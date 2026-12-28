@@ -12,6 +12,19 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 - The pipelines behind `from_file_*` / `from_array_*` (`full_processing_rs` and the others in
   `entry.rs`) moved out of the bindings into the core, `src/intravascular/entry.rs`.
 - Removed the unused `toml` dependency.
+- `label_geometry`, `label_branches` and `label_anomalous_region` are computed in Rust
+  (`src/ccta/labeling/`); the Python functions only load the mesh, call them and plot. They
+  return the same vertices and print the same messages. What differs:
+  - `"proximal_points"`, `"distal_points"`, `"anomalous_points"` and `"off_path_points"` are
+    listed in the order of the mesh vertices (the order was arbitrary before).
+  - A label holding points that are not vertices of `results["mesh"]` raises a `ValueError`
+    naming the key, instead of being used as it is.
+  - `label_branches` and `label_anomalous_region` need `results["mesh"]`, and replace only the
+    lists they change.
+  - In a mesh with several vertices at the same place, all of them get the label.
+- New in the core: `LabeledMesh` (a mesh with its regions and branch labels as vertex indices,
+  what the `results` dictionary is converted to and from) and `Report`, through which the core
+  hands its messages to Python's `print` and `warnings`.
 
 ## [0.14.0]
 

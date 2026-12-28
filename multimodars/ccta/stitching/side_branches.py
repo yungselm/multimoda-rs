@@ -1336,7 +1336,7 @@ def _layers_short_of_wall(layers: np.ndarray, reach: np.ndarray) -> np.ndarray:
     steps = np.linalg.norm(np.diff(layers, axis=0), axis=2)
     gap = 0.25 * float(np.median(steps.mean(axis=1)))
     travelled = np.vstack([np.zeros(layers.shape[1]), np.cumsum(steps, axis=0)])
-    short = (travelled < reach - gap).all(axis=1)
+    short = np.asarray((travelled < reach - gap).all(axis=1))
     short[0] = True
     end = int(np.argmin(short)) if not short.all() else len(layers)
     return layers[:end]
@@ -1566,7 +1566,7 @@ class _Footprint:
                 "ring; lower max_ring_spacing_mm"
             )
         sa = self.wall_coords(rim, frames)
-        order = np.arange(m)
+        order: np.ndarray = np.arange(m)
         if np.sign(_area_2d(sa)) != np.sign(_area_2d(self.outline)):
             order = order[::-1]
         closed = np.vstack([self.outline, self.outline[:1]])

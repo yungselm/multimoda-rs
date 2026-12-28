@@ -6,9 +6,10 @@ Covers:
                 label-smoothing step), keep_largest_connected_component
                 (island-point filter for find_points_by_cl_region's
                 proximal/distal/anomalous output)
-  - labeling.core: label_anomalous_region (label bookkeeping, with the
-                find_points_by_cl_region split stubbed, and on the example
-                data per branch), label_branches (partition into branches)
+  - labeling.core: label_anomalous_region (on the example data per branch;
+                the label bookkeeping is tested in Rust,
+                src/ccta/labeling/anomalous.rs), label_branches (partition
+                into branches), and how both read and write the results dict
   - postprocessing: manual_hole_fill, postprocess_stitched_mesh,
                fill_ring_on_vessel_wall
   - mesh_regions: remove_labeled_points_from_mesh, keep_labeled_points_from_mesh,
@@ -558,100 +559,6 @@ class TestKeepLargestConnectedComponent:
     def test_points_not_on_mesh_returned_unchanged(self, grid_mesh):
         points = [(99.0, 99.0, 99.0), (100.0, 100.0, 100.0)]
         assert _keep_largest_connected_component(grid_mesh, points) == points
-
-
-# ===========================================================================
-# labeling.core.label_anomalous_region - label bookkeeping only
-# (find_points_by_cl_region is stubbed with a fixed proximal/distal/anomalous/
-# off-path split, so no centerline or frames are needed.)  Starting labels on
-# grid_mesh: aorta {3, 7}, rca {1, 2, 4, 5, 8} as branch 0 {1, 2, 4, 8} and
-# branch 1 {5}, rca_removed {0}, lca_removed {6}.  The stubbed proximal split
-# [1, 2, 8] leaves vertex 8 as an island (its neighbours {5, 7} are not in the
-# split), so it is dropped to aorta.  Branch 1 is off the pullback path.
-# ===========================================================================
-
-
-class TestLabelAnomalousRegion:
-    _CLASS_KEYS = (
-        "aorta_points",
-        "rca_points",
-        "lca_points",
-        "rca_removed_points",
-        "lca_removed_points",
-    )
-
-    def _run(self, grid_mesh, monkeypatch, branch_id=0, centerline_ids=(0, 1)):
-        v = [tuple(p) for p in grid_mesh.vertices]
-        results = {
-            "mesh": grid_mesh,
-            "aorta_points": [v[3], v[7]],
-            "rca_points": [v[1], v[2], v[4], v[5], v[8]],
-            "lca_points": [],
-            "rca_removed_points": [v[0]],
-            "lca_removed_points": [v[6]],
-            "rca_branches": {0: [v[1], v[2], v[4], v[8]], 1: [v[5]]},
-        }
-        calls = []
-
-        def fake_split(centerline, branch, frames, branch_points):
-            calls.append((branch, branch_points))
-            return [v[1], v[2], v[8]], [], [v[4]], [v[5]]
-
-        monkeypatch.setattr(labeling_core, "find_points_by_cl_region", fake_split)
-        centerline = SimpleNamespace(
-            branch_ids=lambda: list(centerline_ids),
-            points_as_tuples=lambda: results["rca_points"],
-        )
-        out = labeling_core.label_anomalous_region(
-            centerline=centerline, frames=[], results=results, branch_id=branch_id
-        )
-        return v, out, calls
-
-    def test_splits_the_labelled_branches(self, grid_mesh, monkeypatch):
-        v, out, calls = self._run(grid_mesh, monkeypatch)
-        assert calls == [(0, {0: [v[1], v[2], v[4], v[8]], 1: [v[5]]})]
-        assert out["off_path_points"] == [v[5]]
-
-    def test_removed_points_stay_out_of_aorta(self, grid_mesh, monkeypatch):
-        v, out, _ = self._run(grid_mesh, monkeypatch)
-        assert v[0] not in out["aorta_points"]
-        assert v[6] not in out["aorta_points"]
-        assert out["rca_removed_points"] == [v[0]]
-        assert out["lca_removed_points"] == [v[6]]
-
-    def test_island_point_moves_from_rca_to_aorta(self, grid_mesh, monkeypatch):
-        v, out, _ = self._run(grid_mesh, monkeypatch)
-        assert set(out["aorta_points"]) == {v[3], v[7], v[8]}
-        assert set(out["rca_points"]) == {v[1], v[2], v[4], v[5]}
-        assert out["rca_branches"] == {0: [v[1], v[2], v[4]], 1: [v[5]]}
-        assert set(out["proximal_points"]) == {v[1], v[2]}
-        assert set(out["anomalous_points"]) == {v[4]}
-
-    def test_five_classes_partition_mesh_vertices(self, grid_mesh, monkeypatch):
-        v, out, _ = self._run(grid_mesh, monkeypatch)
-        labelled = [p for key in self._CLASS_KEYS for p in out[key]]
-        assert len(labelled) == len(v)
-        assert set(labelled) == set(v)
-
-    def test_rejects_unlabelled_branch(self, grid_mesh, monkeypatch):
-        with pytest.raises(ValueError, match="branch 2 is not labelled"):
-            self._run(grid_mesh, monkeypatch, branch_id=2)
-
-    def test_rejects_centerline_without_the_labelled_branches(
-        self, grid_mesh, monkeypatch
-    ):
-        with pytest.raises(ValueError, match="not in the centerline"):
-            self._run(grid_mesh, monkeypatch, centerline_ids=(0,))
-
-    def test_requires_branch_labels(self, grid_mesh, monkeypatch):
-        monkeypatch.setattr(labeling_core, "find_points_by_cl_region", None)
-        v = [tuple(p) for p in grid_mesh.vertices]
-        results = {"mesh": grid_mesh, "rca_points": v[:3], "lca_points": []}
-        centerline = SimpleNamespace(
-            branch_ids=lambda: [0], points_as_tuples=lambda: v[:3]
-        )
-        with pytest.raises(ValueError, match="label_branches_pair"):
-            labeling_core.label_anomalous_region(centerline, [], results)
 
 
 # ===========================================================================
@@ -2522,6 +2429,46 @@ class TestLabelBranches:
         results = labeling_core.label_branches(cl, dict(example_labelled), "lca")
         assert sorted(results["lca_branches"]) == [0, 3, 4]
 
+    def test_changes_the_dict_it_is_given(self, example_centerlines, example_labelled):
+        _, _, lca = example_centerlines
+        results = {
+            k: v for k, v in example_labelled.items() if not k.endswith("_branches")
+        }
+        results["note"] = "kept"
+        rca_points = results["rca_points"]
+        out = labeling_core.label_branches(lca, results, "lca")
+        assert out is results
+        assert "lca_branches" in results and "rca_branches" not in results
+        # What the labelling did not change is not rewritten.
+        assert results["rca_points"] is rca_points
+        assert results["mesh"] is example_labelled["mesh"]
+        assert results["note"] == "kept"
+
+    def test_branch_lists_follow_the_mesh_vertices(self, example_labelled):
+        order = {tuple(v): i for i, v in enumerate(example_labelled["mesh"].vertices)}
+        for points in example_labelled["lca_branches"].values():
+            indices = [order[p] for p in points]
+            assert indices == sorted(indices)
+
+    def test_unknown_vessel_rejected(self, example_centerlines, example_labelled):
+        _, _, lca = example_centerlines
+        with pytest.raises(ValueError, match="'rca' or 'lca'"):
+            labeling_core.label_branches(lca, dict(example_labelled), "aorta")
+        results = dict(example_labelled)
+        del results["lca_points"]
+        with pytest.raises(KeyError, match="lca_points"):
+            labeling_core.label_branches(lca, results, "lca")
+
+    def test_labels_of_another_mesh_rejected(
+        self, example_centerlines, example_labelled
+    ):
+        _, _, lca = example_centerlines
+        results = dict(example_labelled)
+        results["mesh"] = results["mesh"].copy()
+        results["mesh"].vertices = results["mesh"].vertices + 0.5
+        with pytest.raises(ValueError, match="not vertices of results"):
+            labeling_core.label_branches(lca, results, "lca")
+
 
 def _frames_along(centerline, branch_id: int, start: int, stop: int) -> list[PyFrame]:
     """Frames centred on points start..stop of a branch's pullback path."""
@@ -2584,6 +2531,54 @@ class TestLabelAnomalousRegionOnBranches:
         assert main & off
         assert not main & set(results["anomalous_points"])
         assert set(results["anomalous_points"]) <= set(branches[1])
+
+    def test_rejects_unlabelled_branch(self, example_centerlines, example_labelled):
+        _, rca, _ = example_centerlines
+        frames = _frames_along(rca, 0, 10, 40)
+        with pytest.raises(ValueError, match="branch 9 is not labelled for RCA"):
+            mm.label_anomalous_region(rca, frames, dict(example_labelled), branch_id=9)
+
+    def test_rejects_centerline_without_the_labelled_branches(
+        self, example_centerlines, example_labelled
+    ):
+        _, rca, _ = example_centerlines
+        frames = _frames_along(rca, 0, 10, 40)
+        with pytest.raises(ValueError, match="not in the centerline"):
+            mm.label_anomalous_region(rca.get_branch(0), frames, dict(example_labelled))
+
+    def test_requires_branch_labels(self, example_centerlines, example_labelled):
+        _, rca, _ = example_centerlines
+        results = {
+            k: v for k, v in example_labelled.items() if not k.endswith("_branches")
+        }
+        with pytest.raises(ValueError, match="label_branches_pair"):
+            mm.label_anomalous_region(rca, _frames_along(rca, 0, 10, 40), results)
+
+    def test_regions_are_added_in_place(self, example_centerlines, example_labelled):
+        _, rca, _ = example_centerlines
+        results = dict(example_labelled)
+        out = mm.label_anomalous_region(rca, _frames_along(rca, 0, 10, 40), results)
+        assert out is results
+        assert list(results)[-4:] == [
+            "proximal_points",
+            "distal_points",
+            "anomalous_points",
+            "off_path_points",
+        ]
+        # The five classes still hold every vertex once.
+        classes = [
+            p
+            for key in (
+                "aorta_points",
+                "rca_points",
+                "lca_points",
+                "rca_removed_points",
+                "lca_removed_points",
+            )
+            for p in results[key]
+        ]
+        assert len(classes) == len(results["mesh"].vertices)
+        assert len(set(classes)) == len(classes)
 
     def test_removing_the_segment_warns_about_branches_leaving_it(
         self, example_centerlines, example_labelled

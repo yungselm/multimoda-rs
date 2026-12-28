@@ -1,3 +1,13 @@
+//! Labelling a mesh: which vertices belong to the aorta, the coronaries, their branches and
+//! the pullback segment. The mesh itself is not changed.
+
+pub mod anomalous;
+pub mod branches;
 pub mod coronary;
+pub mod geometry;
 pub mod pullback;
 pub mod topology;
+
+pub use anomalous::label_anomalous_region;
+pub use branches::{label_branches, vessel_of_centerline};
+pub use geometry::{label_geometry, CoronarySettings, LabelSettings};
