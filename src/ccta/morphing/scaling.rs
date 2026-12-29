@@ -66,31 +66,55 @@ pub fn centerline_based_wall_diameter_optimization(
     t.max(0.0)
 }
 
-pub fn centerline_based_aortic_diameter_optimization(
-    intramural_points: &[Coords3],
+/// The radius adjustment in mm, between -2 and 2 in steps of 0.1, that brings `points` closest
+/// to `reference_points` when they are moved around `centerline`
+/// ([`centerline_based_diameter_morphing`], [`symmetric_nn_distance`]).
+///
+/// `None` if there is nothing to compare: no points, no reference points or no centerline.
+fn best_adjustment(
+    points: &[Coords3],
     reference_points: &[Coords3],
     centerline: &Centerline,
-) -> f64 {
+) -> Option<f64> {
+    if centerline.points.is_empty() {
+        return None;
+    }
     let start = -2.0f64;
     let end = 2.0f64;
     let step = 0.1f64;
     let steps = ((end - start) / step).round() as i32; // (4.0 / 0.1) => 40
 
     let mut min_dist = f64::MAX;
-    let mut scaling_best = f64::MAX;
+    let mut scaling_best = None;
 
     for i in 0..=steps {
         let x = start + i as f64 * step;
-        let temp_points = centerline_based_diameter_morphing(centerline, intramural_points, x);
+        let temp_points = centerline_based_diameter_morphing(centerline, points, x);
         let dist = symmetric_nn_distance(reference_points, &temp_points);
         if dist < min_dist {
             min_dist = dist;
-            scaling_best = x;
+            scaling_best = Some(x);
         }
     }
     scaling_best
 }
 
+/// The radius adjustment of the aortic region that brings `intramural_points` closest to
+/// `reference_points`. `None` if there is nothing to compare (see [`best_adjustment`]).
+pub fn centerline_based_aortic_diameter_optimization(
+    intramural_points: &[Coords3],
+    reference_points: &[Coords3],
+    centerline: &Centerline,
+) -> Option<f64> {
+    best_adjustment(intramural_points, reference_points, centerline)
+}
+
+/// The radius adjustments `(proximal, distal)` of the two ends of the anomalous segment.
+///
+/// The proximal end are the `n_proximal` of `anomalous_points` nearest to
+/// `proximal_reference`, the distal end the `n_distal` of the remaining ones nearest to
+/// `distal_reference`. Each is `None` if there is nothing to compare (see
+/// [`best_adjustment`]).
 pub fn centerline_based_diameter_optimization(
     anomalous_points: &[Coords3],
     n_proximal: usize,
@@ -98,40 +122,15 @@ pub fn centerline_based_diameter_optimization(
     centerline: &Centerline,
     proximal_reference: &[Coords3],
     distal_reference: &[Coords3],
-) -> (f64, f64) {
+) -> (Option<f64>, Option<f64>) {
     let (proximal_points, anomalous_points_new) =
         find_region_points(anomalous_points, proximal_reference, n_proximal);
     let (distal_points, _) = find_region_points(&anomalous_points_new, distal_reference, n_distal);
 
-    let start = -2.0f64;
-    let end = 2.0f64;
-    let step = 0.1f64;
-    let steps = ((end - start) / step).round() as i32; // (4.0 / 0.1) => 40
-
-    let mut min_dist_proximal = f64::MAX;
-    let mut min_dist_distal = f64::MAX;
-    let mut prox_scaling_best = f64::MAX;
-    let mut dist_scaling_best = f64::MAX;
-
-    for i in 0..=steps {
-        let x = start + i as f64 * step;
-        let temp_points = centerline_based_diameter_morphing(centerline, &proximal_points, x);
-        let dist = symmetric_nn_distance(proximal_reference, &temp_points);
-        if dist < min_dist_proximal {
-            min_dist_proximal = dist;
-            prox_scaling_best = x;
-        }
-    }
-    for i in 0..=steps {
-        let x = start + i as f64 * step;
-        let temp_points = centerline_based_diameter_morphing(centerline, &distal_points, x);
-        let dist = symmetric_nn_distance(distal_reference, &temp_points);
-        if dist < min_dist_distal {
-            min_dist_distal = dist;
-            dist_scaling_best = x;
-        }
-    }
-    (prox_scaling_best, dist_scaling_best)
+    (
+        best_adjustment(&proximal_points, proximal_reference, centerline),
+        best_adjustment(&distal_points, distal_reference, centerline),
+    )
 }
 
 fn find_region_points(
@@ -406,6 +405,40 @@ mod tests {
             assert!((a.1 - b.1).abs() < 1e-12);
             assert!((a.2 - b.2).abs() < 1e-12);
         }
+    }
+
+    #[test]
+    fn test_best_adjustment_closes_the_gap_to_the_reference() {
+        let centerline = origin_centerline();
+        let points = [(0.0, 2.0, 0.0), (2.0, 0.0, 0.0)];
+        let reference = [(0.0, 2.4, 0.0), (2.4, 0.0, 0.0)];
+        let best = centerline_based_aortic_diameter_optimization(&points, &reference, &centerline);
+        assert!((best.unwrap() - 0.4).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_nothing_to_compare_gives_no_adjustment() {
+        let centerline = origin_centerline();
+        let nothing = Centerline {
+            points: Vec::new(),
+            branch_start_indices: Vec::new(),
+        };
+        let points = [(0.0, 2.0, 0.0), (2.0, 0.0, 0.0)];
+        let aortic = centerline_based_aortic_diameter_optimization;
+        assert_eq!(aortic(&[], &points, &centerline), None);
+        assert_eq!(aortic(&points, &[], &centerline), None);
+        assert_eq!(aortic(&points, &points, &nothing), None);
+
+        // One point: it goes to the proximal end, none is left for the distal one.
+        let ends = centerline_based_diameter_optimization(
+            &points[..1],
+            1,
+            1,
+            &centerline,
+            &points[..1],
+            &points[..1],
+        );
+        assert_eq!(ends, (Some(0.0), None));
     }
 
     #[test]

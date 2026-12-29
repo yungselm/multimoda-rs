@@ -164,7 +164,8 @@ fn scaling_message(name: &str, scaling: f64) -> String {
 /// quarter of `anomalous_points` nearest to it (see
 /// [`centerline_based_diameter_optimization`]).
 ///
-/// Fails if a range is 0 or if `centerline` is empty.
+/// Fails if a range is 0, if `centerline` is empty, or if an end has nothing to compare: no
+/// anomalous points for it or no lumen points in its frames.
 pub fn find_distal_and_proximal_scaling(
     frames: &[Frame],
     centerline: &Centerline,
@@ -192,6 +193,16 @@ pub fn find_distal_and_proximal_scaling(
         &proximal,
         &distal,
     );
+    let nothing_to_compare = |end: &str, reference: &[Coords3]| {
+        format!(
+            "Nothing to compare for the {end} scaling: {} anomalous points and {} lumen points \
+             in the {end} frames",
+            anomalous_points.len(),
+            reference.len()
+        )
+    };
+    let prox_scaling = prox_scaling.ok_or_else(|| nothing_to_compare("proximal", &proximal))?;
+    let dist_scaling = dist_scaling.ok_or_else(|| nothing_to_compare("distal", &distal))?;
     report.info(&scaling_message("Proximal", prox_scaling));
     report.info(&scaling_message("Distal", dist_scaling));
     Ok((prox_scaling, dist_scaling))
@@ -237,7 +248,8 @@ pub fn extract_wall_from_frames(frames: &[Frame]) -> Result<Option<Vec<Coords3>>
 /// vertices taken out of the coronary where it runs in the aortic wall) closest to the wall
 /// of the pullback (see [`extract_wall_from_frames`]).
 ///
-/// Fails if no frame has an aortic wall or if `cl_aorta` is empty.
+/// Fails if no frame has an aortic wall, if `cl_aorta` is empty, or if there is nothing to
+/// compare: no intramural points or no wall points.
 pub fn find_aorta_scaling(
     frames: &[Frame],
     cl_aorta: &Centerline,
@@ -252,7 +264,15 @@ pub fn find_aorta_scaling(
 
     report.info("\nFinding best aortic radial scaling factor...");
     let scaling =
-        centerline_based_aortic_diameter_optimization(intramural_points, &reference, cl_aorta);
+        centerline_based_aortic_diameter_optimization(intramural_points, &reference, cl_aorta)
+            .ok_or_else(|| {
+                format!(
+                    "Nothing to compare for the aortic scaling: {} points removed from the \
+                     coronary and {} wall points in the frames",
+                    intramural_points.len(),
+                    reference.len()
+                )
+            })?;
     report.info(&scaling_message("Aortic", scaling));
     Ok(scaling)
 }
@@ -264,7 +284,8 @@ pub fn find_aorta_scaling(
 /// [`ROUND_LUMEN_RATIO`]). The reference is the point a quarter of the way around that lumen,
 /// which faces the aorta (see [`centerline_based_wall_diameter_optimization`]).
 ///
-/// Fails if no frame has a round lumen.
+/// Fails if no frame has a round lumen, or if there is nothing to compare it with: no aorta
+/// points or an empty `cl_aorta`.
 pub fn find_aortic_wall_scaling(
     frames: &[Frame],
     cl_aorta: &Centerline,
@@ -282,6 +303,14 @@ pub fn find_aortic_wall_scaling(
     ));
     let reference = &round.lumen.points[round.lumen.points.len() / 4];
     let reference = (reference.x, reference.y, reference.z);
+    if aorta_points.is_empty() || cl_aorta.points.is_empty() {
+        return Err(format!(
+            "Nothing to compare for the aortic wall scaling: {} aorta points and {} centerline \
+             points",
+            aorta_points.len(),
+            cl_aorta.points.len()
+        ));
+    }
 
     let scaling = centerline_based_wall_diameter_optimization(cl_aorta, &reference, aorta_points);
     report.info(&scaling_message("Aortic wall", scaling));
@@ -300,10 +329,13 @@ fn is_round(lumen: &Contour) -> bool {
 /// the more (weighted by one over the distance). That follows every scaling of a region
 /// without knowing which region a contour belongs to.
 ///
-/// Every contour of the aorta and of the branches is moved and its centroid computed again,
-/// `ao_rca` and `ao_lca` are moved, and the reference points are computed from the moved
-/// contours ([`DiscretizedVesselTree::calculate_ref_pts`]). `k` is at most the number of
-/// vertices.
+/// Every contour of the aorta and of the branches is moved, `ao_rca` and `ao_lca` are moved,
+/// and the reference points are computed from the moved contours
+/// ([`DiscretizedVesselTree::calculate_ref_pts`]). `k` is at most the number of vertices.
+///
+/// The centroid of a contour is the centerline point it was cut at, which is not the middle
+/// of its points. It moves by what the points of its contour moved on average: with them if
+/// they are shifted, not at all if they only move away from it.
 ///
 /// Returns whether anything moved: if no vertex did, the tree is left as it is. Fails if the
 /// two lists differ in length or `k` is 0.
@@ -357,10 +389,20 @@ pub fn sync_tree_to_mesh(
     };
     let move_contours = |contours: &mut [Contour]| {
         contours.par_iter_mut().for_each(|contour| {
+            let mut moved = Vector3::zeros();
             for point in &mut contour.points {
-                (point.x, point.y, point.z) = follow((point.x, point.y, point.z));
+                let (x, y, z) = follow((point.x, point.y, point.z));
+                moved += Vector3::new(x - point.x, y - point.y, z - point.z);
+                (point.x, point.y, point.z) = (x, y, z);
             }
-            contour.compute_centroid();
+            if let Some(centroid) = contour
+                .centroid
+                .as_mut()
+                .filter(|_| !contour.points.is_empty())
+            {
+                let by = moved / contour.points.len() as f64;
+                *centroid = (centroid.0 + by.x, centroid.1 + by.y, centroid.2 + by.z);
+            }
         });
     };
 
@@ -635,6 +677,21 @@ mod tests {
             ]
         );
 
+        // One anomalous point goes to the proximal end and leaves none for the distal one.
+        let (axis, vessel) = (x_axis(10), tube(2.0));
+        let mut find = |frames: &[Frame], anomalous: &[Coords3]| {
+            find_distal_and_proximal_scaling(frames, &axis, anomalous, 2, 2, &mut report)
+                .unwrap_err()
+        };
+        assert_eq!(
+            find(&frames, &vessel[..1]),
+            "Nothing to compare for the distal scaling: 1 anomalous points and 32 lumen points \
+             in the distal frames"
+        );
+        assert!(find(&frames, &[])
+            .starts_with("Nothing to compare for the proximal scaling: 0 anomalous points"));
+        assert!(find(&[], &vessel).contains("0 lumen points"));
+
         let none =
             find_distal_and_proximal_scaling(&frames, &x_axis(10), &tube(2.0), 0, 2, &mut report);
         assert!(none.unwrap_err().contains("at least 1"));
@@ -656,6 +713,11 @@ mod tests {
         assert_eq!(
             find_aorta_scaling(&bare, &x_axis(10), &intramural, &mut report).unwrap_err(),
             "No aortic wall points found in frames for scaling reference"
+        );
+        assert_eq!(
+            find_aorta_scaling(&frames, &x_axis(10), &[], &mut report).unwrap_err(),
+            "Nothing to compare for the aortic scaling: 0 points removed from the coronary \
+             and 8 wall points in the frames"
         );
     }
 
@@ -681,6 +743,11 @@ mod tests {
         assert_eq!(
             find_aortic_wall_scaling(&frames[..1], &x_axis(10), &aorta, &mut report).unwrap_err(),
             "No coronary reference point found"
+        );
+        assert_eq!(
+            find_aortic_wall_scaling(&frames, &x_axis(10), &[], &mut report).unwrap_err(),
+            "Nothing to compare for the aortic wall scaling: 0 aorta points and 10 centerline \
+             points"
         );
     }
 
@@ -778,6 +845,41 @@ mod tests {
             let neighbour = &tree.discretized_aorta[0].points[1];
             assert!((neighbour.z - before.discretized_aorta[0].points[1].z).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn test_centroid_keeps_its_place_in_the_contour() {
+        // The centroid of a contour is the centerline point, here 0.3 off the middle.
+        let mut before = small_tree();
+        let off_centre = |c: &mut Contour| {
+            let (x, y, z) = c.centroid.unwrap();
+            c.centroid = Some((x, y + 0.3, z));
+        };
+        before.discretized_aorta.iter_mut().for_each(off_centre);
+        let old = tree_vertices(&before);
+        let centroid = |tree: &DiscretizedVesselTree| {
+            let (x, y, z) = tree.discretized_aorta[0].centroid.unwrap();
+            v(x, y, z)
+        };
+
+        // Shifted with the mesh.
+        let by = v(1.0, -2.0, 0.5);
+        let shifted: Vec<_> = old.iter().map(|p| p + by).collect();
+        let mut tree = before.clone();
+        assert_eq!(sync_tree_to_mesh(&mut tree, &old, &shifted, 1), Ok(true));
+        assert!(close(centroid(&tree), centroid(&before) + by));
+
+        // Left where it is when the aorta only grows around its axis.
+        let grow = |p: &Vector3<f64>| match p.y.abs() < 2.0 {
+            true => v(p.x, 1.5 * p.y, 1.5 * p.z),
+            false => *p,
+        };
+        let grown: Vec<_> = old.iter().map(grow).collect();
+        let mut tree = before.clone();
+        assert_eq!(sync_tree_to_mesh(&mut tree, &old, &grown, 1), Ok(true));
+        assert!(close(centroid(&tree), centroid(&before)));
+        let rim = &tree.discretized_aorta[0].points[0];
+        assert!((rim.y.hypot(rim.z) - 1.5).abs() < 1e-12);
     }
 
     #[test]

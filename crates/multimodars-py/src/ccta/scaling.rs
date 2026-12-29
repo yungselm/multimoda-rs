@@ -182,7 +182,9 @@ pub fn scale_region_centerline_morphing<'py>(
 /// Raises
 /// ------
 /// ValueError
-///     If *dist_range* or *prox_range* is 0, or *centerline* has no points.
+///     If *dist_range* or *prox_range* is 0, if *centerline* has no points, or
+///     if an end has nothing to compare: no anomalous points for it or no
+///     lumen points in its frames.
 #[pyfunction]
 #[pyo3(signature = (frames, centerline, results, dist_range = 3, prox_range = 2))]
 pub fn find_distal_and_proximal_scaling(
@@ -238,7 +240,8 @@ pub fn find_distal_and_proximal_scaling(
 /// ------
 /// ValueError
 ///     If no frame has an ``aortic_thickness``, if a frame that has one has
-///     no ``"Wall"`` extras or empty ones, or if *cl_aorta* has no points.
+///     no ``"Wall"`` extras or empty ones, if *cl_aorta* has no points, or if
+///     there is nothing to compare: ``"rca_removed_points"`` is empty.
 #[pyfunction]
 pub fn find_aorta_scaling(
     py: Python<'_>,
@@ -283,7 +286,9 @@ pub fn find_aorta_scaling(
 /// Raises
 /// ------
 /// ValueError
-///     If no frame has a lumen with an elliptic ratio <1.3.
+///     If no frame has a lumen with an elliptic ratio <1.3, or if there is
+///     nothing to compare it with: ``"aorta_points"`` is empty or *cl_aorta*
+///     has no points.
 #[pyfunction]
 pub fn find_aortic_wall_scaling(
     py: Python<'_>,
@@ -410,8 +415,10 @@ pub fn sync_results_to_mesh<'py>(
 /// -------
 /// PyDiscretizedVesselTree
 ///     *tree*, with every contour (aorta and branches) and its centroid and
-///     the two ostium points moved, and the reference points recomputed.  If
-///     no vertex moved, it is left as it is.
+///     the two ostium points moved, and the reference points recomputed.  A
+///     centroid (the centerline point its contour was cut at) moves by what
+///     the points of its contour moved on average.  If no vertex moved, the
+///     tree is left as it is.
 ///
 /// Raises
 /// ------

@@ -1270,6 +1270,43 @@ class TestFindScalings:
                     self._pullback(), self._z_axis(), results, **ranges
                 )
 
+    def test_nothing_to_compare_is_an_error(self):
+        frames, centerline = self._pullback(), self._z_axis()
+        with pytest.raises(ValueError, match="proximal scaling: 0 anomalous points"):
+            find_distal_and_proximal_scaling(
+                frames, centerline, {"anomalous_points": []}
+            )
+        # A single point goes to the proximal end and leaves none for the distal.
+        with pytest.raises(ValueError, match="distal scaling: 1 anomalous points"):
+            find_distal_and_proximal_scaling(
+                frames, centerline, {"anomalous_points": self._tube()[:1]}
+            )
+        with pytest.raises(ValueError, match="0 lumen points in the proximal frames"):
+            find_distal_and_proximal_scaling(
+                [], centerline, {"anomalous_points": self._tube()}
+            )
+
+        lumen = _ellipse(4.0, 1.0, 1.0)
+        walled = [
+            _scaling_frame(0, lumen, _ellipse(4.0, 2.3, 2.3), aortic_thickness=1.0)
+        ]
+        with pytest.raises(ValueError, match="aortic scaling: 0 points removed"):
+            find_aorta_scaling(walled, centerline, {"rca_removed_points": []})
+        with pytest.raises(ValueError, match="aortic wall scaling: 0 aorta points"):
+            find_aortic_wall_scaling(walled, centerline, {"aorta_points": []})
+
+    def test_bindings_of_the_search_raise_too(self):
+        from multimodars.multimodars import find_aortic_scaling
+
+        centerline, points = self._z_axis(), self._tube()
+        with pytest.raises(ValueError, match="Nothing to compare for the proximal"):
+            mm.find_proximal_distal_scaling([], 1, 1, centerline, points, points)
+        with pytest.raises(ValueError, match="Nothing to compare for the distal"):
+            mm.find_proximal_distal_scaling(points, 1, 1, centerline, points, [])
+        with pytest.raises(ValueError, match="Nothing to compare for the aortic"):
+            find_aortic_scaling([], points, centerline)
+        assert find_aortic_scaling(points, points, centerline) == pytest.approx(0.0)
+
     def test_results_must_hold_the_points_to_compare(self):
         frames, centerline = self._pullback(), self._z_axis()
         with pytest.raises(KeyError, match="anomalous_points"):
@@ -4237,6 +4274,7 @@ class TestSyncTreeToMesh:
         # A fresh tree: the sync moves it in place.
         tree = _example_tree(example_centerlines, example_labelled)
         before = np.asarray(tree.lca[0].contours[3].points_as_tuples())
+        centroid = np.asarray(tree.lca[0].contours[3].centroid)
         mesh = example_labelled["mesh"]
         moved = mesh.copy()
         moved.vertices = mesh.vertices + [1.0, -2.0, 0.5]
@@ -4246,9 +4284,77 @@ class TestSyncTreeToMesh:
         np.testing.assert_allclose(
             np.asarray(contour.points_as_tuples()), before + [1.0, -2.0, 0.5], atol=1e-9
         )
+        # The centroid is the centerline point the contour was cut at, not the
+        # middle of its points, and stays where it is in the contour.
         np.testing.assert_allclose(
-            contour.centroid, before.mean(axis=0) + [1.0, -2.0, 0.5], atol=1e-6
+            contour.centroid, centroid + [1.0, -2.0, 0.5], atol=1e-9
         )
+
+    def test_shifted_mesh_shifts_the_reference_points(
+        self, example_centerlines, example_labelled
+    ):
+        """Nothing but the place changes, so every triplet stays on its points."""
+        tree = _example_tree(example_centerlines, example_labelled)
+        before = {
+            (vessel, k): (branch.ostium, dict(branch.bifurcations), branch.parent)
+            for vessel in ("rca", "lca")
+            for k, branch in getattr(tree, vessel).items()
+        }
+        ao_before = np.asarray([tree.ao_rca, tree.ao_lca])
+        mesh = example_labelled["mesh"]
+        shift = [1.0, -2.0, 0.5]
+        moved = mesh.copy()
+        moved.vertices = mesh.vertices + shift
+        mm.sync_tree_to_mesh(tree, mesh, moved)
+        for (vessel, k), (ostium, bifurcations, parent) in before.items():
+            branch = getattr(tree, vessel)[k]
+            assert branch.parent == parent
+            np.testing.assert_allclose(
+                np.asarray(branch.ostium), np.asarray(ostium) + shift, atol=1e-9
+            )
+            assert sorted(branch.bifurcations) == sorted(bifurcations)
+            for child, triplet in bifurcations.items():
+                np.testing.assert_allclose(
+                    np.asarray(branch.bifurcations[child]),
+                    np.asarray(triplet) + shift,
+                    atol=1e-9,
+                )
+        np.testing.assert_allclose(
+            np.asarray([tree.ao_rca, tree.ao_lca]), ao_before + shift, atol=1e-9
+        )
+
+    def test_centroid_stays_when_the_vessel_only_grows(
+        self, example_centerlines, example_labelled
+    ):
+        _, rca, _ = example_centerlines
+        tree = _example_tree(example_centerlines, example_labelled)
+        before = [np.asarray(c.centroid) for c in tree.rca[0].contours]
+        radius = np.mean(
+            [
+                np.linalg.norm(np.asarray(c.points_as_tuples()) - c.centroid, axis=1)
+                for c in tree.rca[0].contours
+            ]
+        )
+        mesh = example_labelled["mesh"]
+        grown = scale_region_centerline_morphing(
+            mesh,
+            example_labelled["rca_points"],
+            rca,
+            0.5,
+            branch_points=example_labelled["rca_branches"],
+        )
+        mm.sync_tree_to_mesh(tree, mesh, grown)
+        after = tree.rca[0].contours
+        moved = [np.linalg.norm(c.centroid - b) for c, b in zip(after, before)]
+        # The points went out by 0.5 mm, the centroids hardly moved.
+        grown_radius = np.mean(
+            [
+                np.linalg.norm(np.asarray(c.points_as_tuples()) - c.centroid, axis=1)
+                for c in after
+            ]
+        )
+        assert grown_radius == pytest.approx(radius + 0.5, abs=0.1)
+        assert np.median(moved) < 0.05
 
     def test_rejects_meshes_with_other_vertices(self, example_tree, example_labelled):
         mesh = example_labelled["mesh"]
@@ -4261,6 +4367,7 @@ class TestSyncTreeToMesh:
         tree = _example_tree(example_centerlines, example_labelled)
         branch = tree.rca[0]
         before = np.asarray(branch.contours[2].points_as_tuples())
+        ostium = np.asarray(branch.ostium)
         mesh = example_labelled["mesh"]
         moved = mesh.copy()
         moved.vertices = mesh.vertices + [0.0, 0.0, 3.0]
@@ -4271,10 +4378,9 @@ class TestSyncTreeToMesh:
             before + [0.0, 0.0, 3.0],
             atol=1e-9,
         )
-        # The reference points are computed again, on the moved first contour.
-        first = np.asarray(branch.contours[0].points_as_tuples())
-        for point in branch.ostium:
-            assert np.linalg.norm(first - point, axis=1).min() < 1e-9
+        np.testing.assert_allclose(
+            np.asarray(branch.ostium), ostium + [0.0, 0.0, 3.0], atol=1e-9
+        )
 
     def test_unmoved_mesh_leaves_the_tree(self, example_centerlines, example_labelled):
         tree = _example_tree(example_centerlines, example_labelled)

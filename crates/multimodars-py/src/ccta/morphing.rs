@@ -3,6 +3,7 @@
 use crate::types::PyCenterline;
 use multimodars::ccta::discretizing::SurfaceMesh;
 use multimodars::ccta::morphing::{fill_holes, scaling, winding};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 type Point3D = (f64, f64, f64);
@@ -81,6 +82,12 @@ pub fn adjust_radius_centerline_morphing(
 /// distal_scaling : float
 ///     Optimal scaling distance for the distal region.
 ///
+/// Raises
+/// ------
+/// ValueError
+///     If an end has nothing to compare: no anomalous points for it, no
+///     reference points or an empty centerline.
+///
 /// Examples
 /// --------
 /// >>> import multimodars as mm
@@ -102,7 +109,16 @@ pub fn find_proximal_distal_scaling(
         &proximal_reference,
         &distal_reference,
     );
-    Ok((prox_dist, distal_dist))
+    let nothing_to_compare = |end: &str| {
+        PyValueError::new_err(format!(
+            "Nothing to compare for the {end} scaling: no anomalous points for it, no \
+             reference points or an empty centerline"
+        ))
+    };
+    Ok((
+        prox_dist.ok_or_else(|| nothing_to_compare("proximal"))?,
+        distal_dist.ok_or_else(|| nothing_to_compare("distal"))?,
+    ))
 }
 
 /// Find the optimal aortic diameter scaling using the intramural region.
@@ -121,6 +137,12 @@ pub fn find_proximal_distal_scaling(
 /// scaling : float
 ///     Optimal scaling distance for the aortic region.
 ///
+/// Raises
+/// ------
+/// ValueError
+///     If there is nothing to compare: no intramural points, no reference
+///     points or an empty centerline.
+///
 /// Examples
 /// --------
 /// >>> import multimodars as mm
@@ -131,12 +153,17 @@ pub fn find_aortic_scaling(
     centerline: PyCenterline,
 ) -> PyResult<f64> {
     let rust_centerline = centerline.to_rust_centerline();
-    let dist = scaling::centerline_based_aortic_diameter_optimization(
+    scaling::centerline_based_aortic_diameter_optimization(
         &intramural_points,
         &reference_points,
         &rust_centerline,
-    );
-    Ok(dist)
+    )
+    .ok_or_else(|| {
+        PyValueError::new_err(
+            "Nothing to compare for the aortic scaling: no intramural points, no reference \
+             points or an empty centerline",
+        )
+    })
 }
 
 /// Fix face winding so that every pair of adjacent faces traverses their

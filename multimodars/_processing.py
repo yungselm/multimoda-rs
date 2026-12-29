@@ -1611,6 +1611,12 @@ def find_proximal_distal_scaling(
     distal_scaling : float
         Optimal scaling distance for the distal region.
 
+    Raises
+    ------
+    ValueError
+        If an end has nothing to compare: no anomalous points for it, no
+        reference points or an empty centerline.
+
     Examples
     --------
     >>> import multimodars as mm"""

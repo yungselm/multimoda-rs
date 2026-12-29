@@ -92,8 +92,17 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   - `scale_region_centerline_morphing` needs a `PyCenterline` also when no vertex is scaled
     (`None` passed before). A centerline without points raises a `ValueError` where there is
     something to scale or compare; it was a Rust panic.
-  - A scaling of 1.8e308 (nothing to compare: no anomalous points, no removed points) is
-    printed as `inf` without numpy's overflow warning.
+  - Nothing to compare is a `ValueError` that says what is missing: no anomalous points (or
+    only one, which leaves none for the distal end), no lumen points in the frames, an empty
+    `"rca_removed_points"` for `find_aorta_scaling`. These returned a scaling of 1.8e308 mm
+    before, which scaling the mesh then turned into `inf`. `find_proximal_distal_scaling` and
+    the binding `find_aortic_scaling` raise it too. `find_aortic_wall_scaling` raises it for
+    an empty `"aorta_points"` or centerline, where it returned 0.
+  - `sync_tree_to_mesh` moves the centroid of a contour by what the points of the contour
+    moved on average. Before, it replaced the centroid by the mean of the points. But the
+    centroid of a tree contour is the centerline point it was cut at, up to 4 mm from that mean
+    on the example data (0.17 mm in the median), so the first sync moved every centroid and
+    with it the reference triplets, also when the mesh had only been shifted.
   - The binding `multimodars.multimodars.find_aortic_wall_scaling` takes the frames, the aortic
     centerline and `results`, like `multimodars.find_aortic_wall_scaling`. The one that took a
     reference point and a list of points is gone.
