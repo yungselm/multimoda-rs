@@ -39,10 +39,42 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   - The binding `multimodars.multimodars.discretize_vessel_tree` takes the `results` dictionary
     instead of lists of vertices, faces and points. `multimodars.discretize_vessel_tree` is
     unchanged.
+- `discretize_vessel_tree` cuts the aorta from `"aorta_points"`, `"rca_removed_points"` and
+  `"lca_removed_points"`. The vertices removed from the LCA (`acute_takeoff_lca=True`) were
+  left out of the aorta before. `results` needs all three keys.
 - New in the core: `ccta::centerline_prep` (`load_centerline`, `prepare_centerline` with
   `PrepareSettings`), `read_centerline_csv`, `Centerline::from_coordinates` and
   `discretize_vessel_tree` on a `LabeledMesh`, which replaces
   `DiscretizedVesselTree::from_results_dict`.
+- `remove_labeled_points_from_mesh`, `keep_labeled_points_from_mesh`,
+  `extract_region_with_border_faces`, `remove_branch`, `cut_at_slice` and
+  `fill_ring_on_vessel_wall` are computed in Rust (`src/ccta/regions/`), and so are
+  `open_boundary_edges`, `order_boundary_rings` and `clean_open_boundary` of
+  `multimodars.ccta.stitching`. The Python functions only call them. They give the same meshes,
+  labels and messages. What differs:
+  - A boundary ring starts at its lowest vertex and leaves it towards the lower of its two
+    neighbours. Before, start and direction followed the iteration order of a Python set. The
+    ring is the same cycle, but three things follow from where it starts: rings that are joined
+    (`target_boundaries` lower than the rings found) are chained in another order, a rim with
+    two spikes next to each other can lose the other one of them, and the patch closing an
+    ostium is split along the other diagonals when the ring runs the other way.
+  - Every vertex list of the returned dictionary is in the order of the mesh vertices, each
+    vertex once. "Removed N" counts those vertices; it counted the points given, also twice and
+    off the mesh.
+  - `"prox_boundary_points"` and `"dist_boundary_points"` of a stitch stay ordered lists that
+    follow the mesh. `cut_at_slice` could add its ring vertices to them before.
+  - `remove_branch` and `cut_at_slice` take a `PyCenterline` (and a `PyDiscretizedVesselTree`)
+    only, not any object with the same methods.
+  - `keep_labeled_points_from_mesh` takes `target_boundaries=None` like the removal does.
+  - `fill_ring_on_vessel_wall` raises an `IndexError` for a ring vertex that is not in the mesh
+    and a `ValueError` for an empty axis.
+  - `LabelledCut` (what `multimodars.ccta._cutting.cut_labelled_mesh` returns) is a class of the
+    extension module, no dataclass.
+- New in the core: `ccta::regions` (`remove_regions`, `keep_regions`,
+  `extract_with_border_faces`, `remove_branch`, `cut_labeled_mesh`, `cut_at_slice`,
+  `tree_slice`, `open_boundary_edges`, `order_boundary_rings`, `clean_open_boundary`,
+  `fill_ring_on_vessel_wall`), `LabeledMesh::rims` (the rings of the openings a removal left,
+  `"boundary_points_1"`, ... in Python) with `LabeledMesh::carried_to`, and `Keep::from_name`.
 
 ## [0.14.0]
 

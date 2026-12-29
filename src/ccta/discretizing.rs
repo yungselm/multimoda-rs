@@ -404,16 +404,19 @@ mod tests {
             "results has no 'rca_branches', run label_branches_pair first"
         );
 
-        // The aorta is cut from its own vertices and those removed from the RCA.
+        // The aorta is cut from its own vertices and those removed from either coronary.
         let mut labeled = labeled_tube(&[(0, all.clone())], &[(0, all.clone())]);
         let whole = build(&labeled, &mut report).unwrap();
         let (lower, upper): (Vec<usize>, Vec<usize>) = all.iter().partition(|&&i| i < 300);
         labeled.set_region(region::AORTA, lower.clone());
-        labeled.set_region(Vessel::Rca.removed_region(), upper);
-        assert_eq!(build(&labeled, &mut report).unwrap(), whole);
-        labeled.set_region(Vessel::Rca.removed_region(), Vec::new());
         let part = build(&labeled, &mut report).unwrap();
         assert!(part.discretized_aorta.len() < whole.discretized_aorta.len());
+        for vessel in Vessel::ALL {
+            labeled.set_region(vessel.removed_region(), upper.clone());
+            assert_eq!(build(&labeled, &mut report).unwrap(), whole);
+            labeled.set_region(vessel.removed_region(), Vec::new());
+            assert_eq!(build(&labeled, &mut report).unwrap(), part);
+        }
 
         labeled.set_region(region::AORTA, Vec::new());
         let err = build(&labeled, &mut report).unwrap_err();

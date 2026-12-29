@@ -3,6 +3,10 @@
 //! `results["mesh"]` is a `trimesh.Trimesh`. A label is a list of `(x, y, z)` tuples, the
 //! coordinates of its vertices; `"rca_branches"` and `"lca_branches"` map branch ids to such
 //! lists. The core names vertices by their index instead.
+//!
+//! The rims of the openings a removal left are ordered lists: `"boundary_points_1"`,
+//! `"boundary_points_2"`, ... hold one ring each in walk order, `"boundary_points"` all of
+//! them one after the other.
 
 use std::collections::BTreeMap;
 
@@ -11,6 +15,11 @@ use multimodars::ccta::labeled_mesh::{LabeledMesh, VertexLookup, Vessel};
 use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
+
+/// Key of all rim points in one list.
+const RIMS_KEY: &str = "boundary_points";
+/// Start of the key of one rim: `"boundary_points_1"`, `"boundary_points_2"`, ...
+const RIM_PREFIX: &str = "boundary_points_";
 
 type Point3D = (f64, f64, f64);
 
@@ -41,15 +50,58 @@ impl Labels {
             branches: labeled.branches.clone(),
         }
     }
+
+    /// No labels: with this as what was there before, every label is written.
+    fn none() -> Self {
+        Self {
+            regions: BTreeMap::new(),
+            branches: BTreeMap::new(),
+        }
+    }
+}
+
+/// A numpy array as nested lists; anything else as it is.
+pub fn listed<'py>(value: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+    if value.hasattr("tolist")? {
+        value.call_method0("tolist")
+    } else {
+        Ok(value.clone())
+    }
+}
+
+/// A list of rows as a numpy array of `dtype` with `width` columns, also when it is empty.
+pub fn array<'py, T>(
+    py: Python<'py>,
+    rows: T,
+    dtype: &str,
+    width: usize,
+) -> PyResult<Bound<'py, PyAny>>
+where
+    T: IntoPyObject<'py>,
+{
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("dtype", dtype)?;
+    py.import("numpy")?
+        .call_method("asarray", (rows,), Some(&kwargs))?
+        .call_method1("reshape", (-1, width))
+}
+
+/// `mesh` as a `trimesh.Trimesh`, built as it is (`process=False`).
+pub fn trimesh<'py>(py: Python<'py>, mesh: &SurfaceMesh) -> PyResult<Bound<'py, PyAny>> {
+    let vertices: Vec<[f64; 3]> = mesh.vertices.iter().map(|v| [v.x, v.y, v.z]).collect();
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("vertices", array(py, vertices, "float64", 3)?)?;
+    kwargs.set_item("faces", array(py, &mesh.faces, "int64", 3)?)?;
+    kwargs.set_item("process", false)?;
+    py.import("trimesh")?
+        .getattr("Trimesh")?
+        .call((), Some(&kwargs))
 }
 
 /// The vertices and faces of a `trimesh.Trimesh`.
 pub fn surface_mesh(mesh: &Bound<'_, PyAny>) -> PyResult<SurfaceMesh> {
-    let vertices: Vec<[f64; 3]> = mesh
-        .getattr("vertices")?
-        .call_method0("tolist")?
-        .extract()?;
-    let faces: Vec<[usize; 3]> = mesh.getattr("faces")?.call_method0("tolist")?.extract()?;
+    let vertices: Vec<[f64; 3]> = listed(&mesh.getattr("vertices")?)?.extract()?;
+    let faces: Vec<[usize; 3]> = listed(&mesh.getattr("faces")?)?.extract()?;
     let vertices: Vec<Point3D> = vertices.into_iter().map(|[x, y, z]| (x, y, z)).collect();
     SurfaceMesh::new(&vertices, faces).map_err(PyValueError::new_err)
 }
@@ -77,6 +129,158 @@ fn is_point_list(value: &Bound<'_, PyAny>) -> bool {
 /// Fails if a label holds a point that is not a vertex of the mesh, which happens when the
 /// mesh was changed without its labels (see `sync_results_to_mesh`).
 pub fn labeled_mesh(results: &Bound<'_, PyDict>) -> PyResult<LabeledMesh> {
+    read_labels(results, true).map(|(labeled, _)| labeled)
+}
+
+/// The ordered point lists of a `results` dictionary that came with the [`LabeledMesh`] read
+/// by [`labeled_mesh_with_rings`], to write them back the way they were stored.
+pub struct Rings {
+    /// Whether every rim has a key of its own.
+    per_ring: bool,
+    /// Whether all rim points are stored in one list as well.
+    flat: bool,
+    /// Ordered lists that are no rims of a removal (`"prox_boundary_points"` and
+    /// `"dist_boundary_points"` of a stitch), with their key.
+    seams: Vec<(String, Vec<usize>)>,
+}
+
+/// `results` as a [`LabeledMesh`] with its rims, for the functions that change the mesh.
+///
+/// Unlike [`labeled_mesh`] this drops points that are not vertices of the mesh from every
+/// list, as these functions always did. A dictionary with only the flat `"boundary_points"`
+/// has one rim, the list as it is.
+pub fn labeled_mesh_with_rings(results: &Bound<'_, PyDict>) -> PyResult<(LabeledMesh, Rings)> {
+    let (mut labeled, lookup) = read_labels(results, false)?;
+    let ordered = |key: &str| -> PyResult<Option<Vec<usize>>> {
+        let Some(value) = results.get_item(key)? else {
+            return Ok(None);
+        };
+        if !is_point_list(&value) {
+            return Ok(None);
+        }
+        let points: Vec<[f64; 3]> = value.extract()?;
+        let on_mesh = |[x, y, z]: [f64; 3]| lookup.vertex((x, y, z));
+        Ok(Some(points.into_iter().filter_map(on_mesh).collect()))
+    };
+
+    while let Some(rim) = ordered(&format!("{RIM_PREFIX}{}", labeled.rims.len() + 1))? {
+        labeled.rims.push(rim);
+    }
+    let per_ring = !labeled.rims.is_empty();
+    let flat = results.contains(RIMS_KEY)?;
+    if !per_ring {
+        labeled.rims.extend(ordered(RIMS_KEY)?);
+    }
+
+    let mut seams = Vec::new();
+    for key in results.keys() {
+        let Ok(key) = key.extract::<String>() else {
+            continue;
+        };
+        if is_ring_key(&key) && !key.starts_with(RIMS_KEY) {
+            if let Some(seam) = ordered(&key)? {
+                seams.push((key, seam));
+            }
+        }
+    }
+    let rings = Rings {
+        per_ring,
+        flat,
+        seams,
+    };
+    Ok((labeled, rings))
+}
+
+/// Writes the rims of `labeled` into `results`: one key per rim if `per_ring`, all of them in
+/// one list if `flat`. Keys of rims from before are removed first, so that a rim that is gone
+/// cannot be taken for one that is there.
+fn write_rims(
+    results: &Bound<'_, PyDict>,
+    labeled: &LabeledMesh,
+    per_ring: bool,
+    flat: bool,
+) -> PyResult<()> {
+    if per_ring {
+        for key in results.keys() {
+            let stale = key
+                .extract::<String>()
+                .is_ok_and(|key| key.starts_with(RIM_PREFIX));
+            if stale {
+                results.del_item(key)?;
+            }
+        }
+        for (n, rim) in labeled.rims.iter().enumerate() {
+            results.set_item(format!("{RIM_PREFIX}{}", n + 1), labeled.coords(rim))?;
+        }
+    }
+    if flat {
+        let all: Vec<usize> = labeled.rims.iter().flatten().copied().collect();
+        results.set_item(RIMS_KEY, labeled.coords(&all))?;
+    }
+    Ok(())
+}
+
+/// A copy of `results` with `mesh` and every label of `labeled`.
+fn updated_results<'py>(
+    results: &Bound<'py, PyDict>,
+    labeled: &LabeledMesh,
+) -> PyResult<Bound<'py, PyDict>> {
+    let updated = results.copy()?;
+    updated.set_item("mesh", trimesh(results.py(), &labeled.mesh)?)?;
+    write_labels(&updated, &Labels::none(), labeled)?;
+    Ok(updated)
+}
+
+impl Rings {
+    /// A copy of `results` for a mesh that lost vertices: with the mesh, labels and rims of
+    /// `after`, which replace the rims `results` had. `before` is the mesh that was read.
+    pub fn trimmed<'py>(
+        &self,
+        results: &Bound<'py, PyDict>,
+        before: &LabeledMesh,
+        after: &LabeledMesh,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let updated = updated_results(results, after)?;
+        write_rims(&updated, after, true, true)?;
+        // A vertex that stayed is where it was.
+        let lookup = VertexLookup::new(&after.mesh);
+        for (key, seam) in &self.seams {
+            let mut points = before.coords(seam);
+            points.retain(|&point| lookup.vertex(point).is_some());
+            updated.set_item(key, points)?;
+        }
+        Ok(updated)
+    }
+
+    /// `labeled` with the seams as rims after its own, so that a cut carries them along
+    /// (see [`Rings::cut`]).
+    pub fn with_seams(&self, mut labeled: LabeledMesh) -> LabeledMesh {
+        let seams = self.seams.iter().map(|(_, seam)| seam.clone());
+        labeled.rims.extend(seams);
+        labeled
+    }
+
+    /// A copy of `results` for a mesh that was cut: with the mesh, labels and rims of
+    /// `after`, the rims stored the way `results` had them. `after` comes from the mesh of
+    /// [`Rings::with_seams`]. Also returns `after` without the seams.
+    pub fn cut<'py>(
+        &self,
+        results: &Bound<'py, PyDict>,
+        mut after: LabeledMesh,
+    ) -> PyResult<(Bound<'py, PyDict>, LabeledMesh)> {
+        let seams = after.rims.split_off(after.rims.len() - self.seams.len());
+        let updated = updated_results(results, &after)?;
+        write_rims(&updated, &after, self.per_ring, self.flat)?;
+        for ((key, _), seam) in self.seams.iter().zip(&seams) {
+            updated.set_item(key, after.coords(seam))?;
+        }
+        Ok((updated, after))
+    }
+}
+
+/// The mesh of `results`, its labels and the lookup of its vertices. `strict` fails on a
+/// point that is not a vertex of the mesh, otherwise such points are left out.
+fn read_labels(results: &Bound<'_, PyDict>, strict: bool) -> PyResult<(LabeledMesh, VertexLookup)> {
     let mesh = results
         .get_item("mesh")?
         .ok_or_else(|| PyKeyError::new_err("mesh"))?;
@@ -85,6 +289,9 @@ pub fn labeled_mesh(results: &Bound<'_, PyDict>) -> PyResult<LabeledMesh> {
     let vertices = |name: &str, value: &Bound<'_, PyAny>| -> PyResult<Vec<usize>> {
         let points: Vec<[f64; 3]> = value.extract()?;
         let points: Vec<Point3D> = points.into_iter().map(|[x, y, z]| (x, y, z)).collect();
+        if !strict {
+            return Ok(lookup.vertices_on_mesh(&points));
+        }
         lookup.vertices(&points).map_err(|missing| {
             PyValueError::new_err(format!(
                 "results[{name}] has {missing} of {} points that are not vertices of \
@@ -116,7 +323,7 @@ pub fn labeled_mesh(results: &Bound<'_, PyDict>) -> PyResult<LabeledMesh> {
             labeled.regions.insert(key, region);
         }
     }
-    Ok(labeled)
+    Ok((labeled, lookup))
 }
 
 /// Writes the labels of `after` that differ from `before` into `results`, and removes those
@@ -166,10 +373,6 @@ pub fn new_results<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let results = PyDict::new(mesh.py());
     results.set_item("mesh", mesh)?;
-    let nothing = Labels {
-        regions: BTreeMap::new(),
-        branches: BTreeMap::new(),
-    };
-    write_labels(&results, &nothing, labeled)?;
+    write_labels(&results, &Labels::none(), labeled)?;
     Ok(results)
 }

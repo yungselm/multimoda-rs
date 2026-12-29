@@ -8,8 +8,10 @@ and IDEs can offer autocompletion and type checking for downstream code.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from pathlib import Path
 import numpy as np
+import trimesh
 
 # Alignment log entry: (id, matched_to, rel_rot_deg, total_rot_deg, tx, ty, centroid_x, centroid_y)
 # Rust: Vec<(u32, u32, f64, f64, f64, f64, f64)>
@@ -1202,6 +1204,99 @@ def cut_mesh_at_contour(
     list[int | None],
     str,
 ]: ...
+def remove_labeled_points_from_mesh(
+    results: dict,
+    region_keys: list[str] | str | None = ...,
+    target_boundaries: int | None = ...,
+) -> dict: ...
+def keep_labeled_points_from_mesh(
+    results: dict,
+    region_key: str | list[str],
+    target_boundaries: int | None = ...,
+) -> dict: ...
+def extract_region_with_border_faces(
+    mesh: trimesh.Trimesh,
+    region_points: list | np.ndarray,
+) -> trimesh.Trimesh: ...
+def remove_branch(
+    results: dict,
+    centerline: PyCenterline,
+    branch_id: int,
+    fill_hole: bool = ...,
+) -> tuple[dict, PyCenterline]: ...
+def cut_at_slice(
+    results: dict,
+    tree: PyDiscretizedVesselTree,
+    centerline: PyCenterline,
+    vessel: str,
+    slice_idx: int,
+    branch_id: int = ...,
+    keep: str = ...,
+    search_radius_factor: float = ...,
+    snap_fraction: float = ...,
+) -> tuple[dict, PyCenterline, trimesh.Trimesh]: ...
+
+class LabelledCut:
+    """A labelled mesh cut by :func:`cut_labelled_mesh`.
+
+    Attributes
+    ----------
+    results : dict
+        The results with the cut ``"mesh"`` and every vertex list updated to it.
+    ring : list of (float, float, float)
+        The ring vertices on the plane, in order.
+    cap : trimesh.Trimesh or None
+        The cap closing the ring (ring in order, then the centre), or ``None``
+        when the cut was left open.
+    kept_side : str
+        ``"proximal"`` or ``"distal"``, the side that stayed.
+    n_kept : int
+        Vertices of the input mesh that stayed.
+    """
+
+    results: dict
+    ring: list[tuple[float, float, float]]
+    cap: trimesh.Trimesh | None
+    kept_side: str
+    n_kept: int
+    def __init__(
+        self,
+        results: dict,
+        ring: list[tuple[float, float, float]],
+        cap: trimesh.Trimesh | None,
+        kept_side: str,
+        n_kept: int,
+    ) -> None: ...
+    def __repr__(self) -> str: ...
+
+def cut_labelled_mesh(
+    results: dict,
+    contour: PyContour,
+    keep: str,
+    search_radius_factor: float = ...,
+    snap_fraction: float = ...,
+    cap: bool = ...,
+) -> LabelledCut: ...
+def open_boundary_edges(faces: np.ndarray | list[list[int]]) -> np.ndarray: ...
+def order_boundary_rings(
+    faces: np.ndarray | list[list[int]],
+    vertices: np.ndarray | list,
+    seeds: Collection[int] | np.ndarray | None = ...,
+    target_n: int | None = ...,
+) -> list[list[int]]: ...
+def clean_open_boundary(
+    faces: np.ndarray | list[list[int]],
+    vertices: np.ndarray | list,
+    seeds: Collection[int] | np.ndarray | None,
+    target_n: int | None = ...,
+    despike_cos: float = ...,
+    max_rounds: int = ...,
+) -> tuple[set[int], list[list[int]]]: ...
+def fill_ring_on_vessel_wall(
+    mesh: trimesh.Trimesh,
+    ring: list[int] | np.ndarray,
+    axis: np.ndarray | list,
+) -> tuple[trimesh.Trimesh, np.ndarray]: ...
 def discretize_vessel(
     centerline: PyCenterline,
     vertices: list[tuple[float, float, float]],

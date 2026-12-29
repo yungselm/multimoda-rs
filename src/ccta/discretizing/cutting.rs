@@ -17,6 +17,20 @@ pub enum Keep {
     Larger,
 }
 
+impl Keep {
+    /// `"larger"`, `"proximal"` or `"distal"`.
+    pub fn from_name(name: &str) -> Result<Self, String> {
+        match name {
+            "proximal" => Ok(Keep::Proximal),
+            "distal" => Ok(Keep::Distal),
+            "larger" => Ok(Keep::Larger),
+            other => Err(format!(
+                "keep must be 'larger', 'proximal' or 'distal', got {other:?}"
+            )),
+        }
+    }
+}
+
 /// Ring vertex of each mesh edge the ring crosses.
 type CrossingVertices = HashMap<(usize, usize), usize>;
 

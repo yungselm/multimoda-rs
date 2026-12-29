@@ -48,7 +48,9 @@ import trimesh
 import multimodars as mm
 from multimodars import PyContour, PyContourPoint, PyFrame, PyGeometry
 from multimodars.ccta.labeling import core as labeling_core
+from multimodars.ccta._cutting import LabelledCut, cut_labelled_mesh
 from multimodars.ccta.mesh_regions import (
+    extract_region_with_border_faces,
     keep_labeled_points_from_mesh,
     remove_labeled_points_from_mesh,
 )
@@ -740,6 +742,183 @@ class TestKeepLabeledPoints:
         new_verts = {tuple(v) for v in updated["mesh"].vertices}
         aorta_set = {(0.0, 2.0, 0.0), (1.0, 2.0, 0.0), (2.0, 2.0, 0.0)}
         assert aorta_set.issubset(new_verts)
+
+
+# ===========================================================================
+# what removing and keeping regions does to the results
+# ===========================================================================
+
+
+def _grid_results(n: int = 9):
+    """A flat n x n grid: rows 0 to 2 are aorta, the others RCA, and the 3 x 3
+    block in the middle is the anomalous region."""
+    mesh, _, _ = _make_grid_with_hole(n, remove=[])
+    pts = [tuple(v) for v in mesh.vertices.tolist()]
+
+    def block(columns, rows):
+        return [pts[j * n + i] for j in rows for i in columns]
+
+    return {
+        "mesh": mesh,
+        "aorta_points": block(range(n), range(3)),
+        "rca_points": block(range(n), range(3, n)),
+        "anomalous_points": block(range(3, 6), range(3, 6)),
+        "note": "kept as it is",
+    }
+
+
+def _ring_keys(results):
+    return sorted(k for k in results if k.startswith("boundary_points_"))
+
+
+class TestRegionResults:
+    def test_rim_is_stored_as_a_ring_that_traces_the_open_edge(self):
+        updated = remove_labeled_points_from_mesh(_grid_results(), "anomalous_points")
+        mesh = updated["mesh"]
+        index = {tuple(v): i for i, v in enumerate(mesh.vertices.tolist())}
+        ring = [index[p] for p in updated["boundary_points_1"]]
+        assert len(ring) == 14
+        assert _traces_real_edges(mesh.faces, ring)
+        assert _ring_keys(updated) == ["boundary_points_1"]
+        assert updated["boundary_points"] == updated["boundary_points_1"]
+        # A ring starts at its lowest vertex and leaves towards its lower neighbour.
+        assert ring[0] == min(ring)
+        assert ring[1] < ring[-1]
+
+    def test_gives_a_new_dict_and_leaves_the_given_one(self):
+        results = _grid_results()
+        before = dict(results)
+        updated = remove_labeled_points_from_mesh(results, "anomalous_points")
+        assert updated is not results
+        assert list(results) == list(before)
+        assert all(results[k] is before[k] for k in before)
+        assert len(results["mesh"].vertices) == 81
+        assert len(updated["mesh"].vertices) == 81 - 9
+        assert updated["anomalous_points"] == []
+        assert updated["note"] == "kept as it is"
+
+    def test_nothing_to_remove_or_keep_gives_the_same_dict(self):
+        results = _grid_results()
+        assert remove_labeled_points_from_mesh(results, "no_such_points") is results
+        assert keep_labeled_points_from_mesh(results, "no_such_points") is results
+        results["anomalous_points"] = [(99.0, 99.0, 99.0)]
+        assert remove_labeled_points_from_mesh(results) is results
+
+    def test_labels_come_back_in_vertex_order_without_strangers(self):
+        results = _grid_results()
+        rca = results["rca_points"]
+        results["rca_points"] = rca[::-1] + [(99.0, 99.0, 99.0)] + rca[:1]
+        updated = remove_labeled_points_from_mesh(results, "anomalous_points")
+        order = {tuple(v): i for i, v in enumerate(updated["mesh"].vertices.tolist())}
+        numbers = [order[p] for p in updated["rca_points"]]
+        assert numbers == sorted(set(numbers))
+        assert len(numbers) == 54 - 9
+        assert len(updated["aorta_points"]) == 27
+
+    def test_rings_of_an_earlier_removal_are_replaced(self):
+        results = _grid_results()
+        stale = results["aorta_points"][:4]
+        for n in (1, 2, 3):
+            results[f"boundary_points_{n}"] = stale
+        results["boundary_points"] = stale * 3
+        updated = remove_labeled_points_from_mesh(results, "anomalous_points")
+        assert _ring_keys(updated) == ["boundary_points_1"]
+        assert len(updated["boundary_points"]) == 14
+
+    def test_seams_of_a_stitch_keep_their_order(self):
+        results = _grid_results()
+        pts = [tuple(v) for v in results["mesh"].vertices.tolist()]
+        # Vertices 40 and 41 are in the removed block.
+        results["prox_boundary_points"] = [pts[80], pts[40], pts[0], pts[41], pts[10]]
+        updated = remove_labeled_points_from_mesh(results, "anomalous_points")
+        assert updated["prox_boundary_points"] == [pts[80], pts[0], pts[10]]
+
+    def test_every_ring_stays_without_a_target(self, capsys):
+        results = _grid_results()
+        pts = [tuple(v) for v in results["mesh"].vertices.tolist()]
+        results["anomalous_points"] = [pts[2 * 9 + 2], pts[6 * 9 + 6]]
+        apart = remove_labeled_points_from_mesh(
+            results, "anomalous_points", target_boundaries=None
+        )
+        assert _ring_keys(apart) == ["boundary_points_1", "boundary_points_2"]
+        assert len(apart["boundary_points"]) == 12
+        assert "joining" not in capsys.readouterr().out
+
+        joined = remove_labeled_points_from_mesh(
+            results, "anomalous_points", target_boundaries=1
+        )
+        assert _ring_keys(joined) == ["boundary_points_1"]
+        assert len(joined["boundary_points_1"]) == 12
+        printed = capsys.readouterr().out
+        assert "boundary has 2 rings [6, 6] but target_boundaries=1" in printed
+        assert "Created 12 boundary points in 1 ring(s): [12]" in printed
+
+    def test_off_path_vertices_at_the_rim_are_warned_about(self):
+        results = _grid_results()
+        pts = [tuple(v) for v in results["mesh"].vertices.tolist()]
+        results["off_path_points"] = [pts[3 * 9 + 2], pts[4 * 9 + 2]]
+        with pytest.warns(UserWarning, match="2 off-path vertices border"):
+            updated = remove_labeled_points_from_mesh(results, "anomalous_points")
+        assert len(updated["off_path_points"]) == 2
+
+    def test_keep_stores_the_rim_of_what_is_kept(self):
+        results = _grid_results()
+        updated = keep_labeled_points_from_mesh(results, "aorta_points")
+        assert updated is not results
+        assert len(updated["mesh"].vertices) == 27
+        assert updated["rca_points"] == []
+        assert updated["anomalous_points"] == []
+        assert len(updated["aorta_points"]) == 27
+        # The strip that is left has one outline, through the cut.
+        assert _ring_keys(updated) == ["boundary_points_1"]
+        assert len(updated["boundary_points_1"]) == 20
+        assert updated["boundary_points"] == updated["boundary_points_1"]
+
+    def test_several_regions_are_kept_together(self):
+        results = _grid_results()
+        updated = keep_labeled_points_from_mesh(
+            results, ["aorta_points", "rca_points"], target_boundaries=None
+        )
+        assert len(updated["mesh"].vertices) == 81
+        assert len(updated["aorta_points"]) == 27
+        assert len(updated["rca_points"]) == 54
+        assert len(updated["anomalous_points"]) == 9
+
+    def test_results_need_a_mesh(self):
+        with pytest.raises(KeyError, match="mesh"):
+            remove_labeled_points_from_mesh({"anomalous_points": [(0.0, 0.0, 0.0)]})
+        with pytest.raises(KeyError, match="mesh"):
+            keep_labeled_points_from_mesh({"aorta_points": []}, "aorta_points")
+
+
+class TestExtractRegionWithBorderFaces:
+    def test_faces_reaching_into_the_neighbours_come_along(self):
+        results = _grid_results()
+        mesh = results["mesh"]
+        sub = extract_region_with_border_faces(mesh, results["anomalous_points"])
+        assert isinstance(sub, trimesh.Trimesh)
+
+        index = {tuple(v): i for i, v in enumerate(mesh.vertices.tolist())}
+        region = [index[p] for p in results["anomalous_points"]]
+        touching = mesh.faces[np.isin(mesh.faces, region).any(axis=1)]
+        assert len(sub.faces) == len(touching)
+        assert len(sub.vertices) == 9 + 14
+        assert {tuple(v) for v in sub.vertices.tolist()} == {
+            tuple(mesh.vertices[i].tolist()) for i in np.unique(touching)
+        }
+
+    def test_points_may_be_an_array(self):
+        results = _grid_results()
+        points = results["anomalous_points"]
+        from_list = extract_region_with_border_faces(results["mesh"], points)
+        from_array = extract_region_with_border_faces(results["mesh"], np.array(points))
+        np.testing.assert_array_equal(from_list.vertices, from_array.vertices)
+        np.testing.assert_array_equal(from_list.faces, from_array.faces)
+
+    def test_no_vertex_of_the_mesh_gives_an_empty_mesh(self):
+        mesh = _grid_results()["mesh"]
+        assert extract_region_with_border_faces(mesh, []).is_empty
+        assert extract_region_with_border_faces(mesh, [(99.0, 99.0, 99.0)]).is_empty
 
 
 # ===========================================================================
@@ -1876,6 +2055,17 @@ class TestOpenBoundaryEdges:
         for a, b in open_boundary_edges(mesh.faces):
             assert counts[frozenset((int(a), int(b)))] == 1
 
+    def test_edges_are_an_int_array_in_ascending_order(self):
+        mesh, _, _ = _make_grid_with_hole()
+        edges = open_boundary_edges(mesh.faces)
+        assert isinstance(edges, np.ndarray)
+        assert edges.dtype == np.int64
+        assert edges.shape == (38, 2)
+        assert (edges[:, 0] < edges[:, 1]).all()
+        assert edges.tolist() == sorted(edges.tolist())
+        assert np.array_equal(open_boundary_edges(mesh.faces.tolist()), edges)
+        assert open_boundary_edges(np.empty((0, 3), dtype=np.int64)).shape == (0, 2)
+
 
 # ===========================================================================
 # stitching.boundary.order_boundary_rings
@@ -1906,6 +2096,26 @@ class TestOrderBoundaryRings:
     def test_no_open_boundary_returns_empty(self):
         sphere = trimesh.creation.icosphere(subdivisions=2)
         assert order_boundary_rings(sphere.faces, sphere.vertices) == []
+
+    def test_ring_starts_at_its_lowest_vertex(self):
+        mesh, _, _ = _make_grid_with_hole()
+        rings = order_boundary_rings(mesh.faces, mesh.vertices)
+        assert [len(r) for r in rings] == [32, 6]
+        for ring in rings:
+            assert ring[0] == min(ring)
+            assert ring[1] < ring[-1]
+
+    def test_lists_and_arrays_are_taken_alike(self):
+        mesh, _, seeds = _make_grid_with_hole()
+        from_arrays = order_boundary_rings(mesh.faces, mesh.vertices, seeds)
+        from_lists = order_boundary_rings(
+            mesh.faces.tolist(), mesh.vertices.tolist(), np.array(sorted(seeds))
+        )
+        assert from_arrays == from_lists
+
+    def test_face_outside_the_vertices_is_an_error(self):
+        with pytest.raises(ValueError):
+            order_boundary_rings(np.array([[0, 1, 99]]), np.zeros((3, 3)))
 
 
 # ===========================================================================
@@ -1942,6 +2152,18 @@ class TestCleanOpenBoundary:
         mesh, _, _ = _make_grid_with_hole()
         _, rings = clean_open_boundary(mesh.faces, mesh.vertices, {10_000})
         assert rings == []
+
+    def test_joining_surplus_rings_is_printed(self, capsys):
+        mesh, _, seeds = _make_grid_with_hole(remove=[(2, 2), (6, 6)])
+        drop, rings = clean_open_boundary(mesh.faces, mesh.vertices, seeds, target_n=1)
+        assert drop == set()
+        assert [len(r) for r in rings] == [12]
+        printed = capsys.readouterr().out
+        assert "boundary has 2 rings [6, 6] but target_boundaries=1" in printed
+
+        _, rings = clean_open_boundary(mesh.faces, mesh.vertices, seeds, target_n=None)
+        assert [len(r) for r in rings] == [6, 6]
+        assert capsys.readouterr().out == ""
 
 
 # ===========================================================================
@@ -2320,6 +2542,21 @@ class TestFillRingOnVesselWall:
         assert len(added) > 0
         assert len(patched.outline().entities) == 2  # tube ends stay open
         assert patched.is_winding_consistent
+
+    def test_too_short_a_ring_is_left_open(self):
+        mesh, ring = self._holed_tube()
+        axis = np.array([(0.0, 0.0, 0.0), (0.0, 0.0, 10.0)])
+        same, added = fill_ring_on_vessel_wall(mesh, ring[:2], axis)
+        assert same is mesh
+        assert added.shape == (0, 3)
+
+    def test_ring_and_axis_are_checked(self):
+        mesh, ring = self._holed_tube()
+        axis = np.array([(0.0, 0.0, 0.0), (0.0, 0.0, 10.0)])
+        with pytest.raises(IndexError, match="out of bounds"):
+            fill_ring_on_vessel_wall(mesh, [*ring[:3], len(mesh.vertices)], axis)
+        with pytest.raises(ValueError, match="axis"):
+            fill_ring_on_vessel_wall(mesh, ring, np.empty((0, 3)))
 
     def test_patch_follows_the_wall(self):
         mesh, ring = self._holed_tube()
@@ -2856,25 +3093,13 @@ class TestRemoveBranch:
             np.repeat(u, n_minor) < 2 * np.pi / 3
         )
         pts = [tuple(p) for p in verts]
-        core = {
-            0: [(10 * np.cos(a), 10 * np.sin(a), 0.0) for a in u if a >= 2 * np.pi / 3],
-            1: [
-                (10 * np.cos(a), 10 * np.sin(a), 0.0)
-                for a in u
-                if np.pi / 3 < a < 2 * np.pi / 3
-            ],
-        }
-
-        def centerline(ids):
-            return SimpleNamespace(
-                points_as_tuples=lambda: [p for k in ids for p in core[k]],
-                branch_ids=lambda: list(ids),
-                branch_parents=lambda: [None, 0],
-                get_branch=lambda k: SimpleNamespace(points_as_tuples=lambda: core[k]),
-                remove_branches=lambda gone: centerline(
-                    [k for k in ids if k not in gone]
-                ),
-            )
+        # The vessel runs from 355 degrees down to 120, where the branch leaves
+        # it and runs on to 65.
+        path = [(10 * np.cos(a), 10 * np.sin(a), 0.0) for a in u[::-1] if a > np.pi / 3]
+        junction = int(np.sum(u >= 2 * np.pi / 3)) - 1
+        centerline = mm.numpy_to_centerline(np.array(path)).split_branch(0, junction)
+        assert centerline.branch_ids() == [0, 1]
+        assert centerline.branch_parents() == [None, 0]
 
         results = {
             "mesh": mesh,
@@ -2884,7 +3109,7 @@ class TestRemoveBranch:
                 1: [p for p, b in zip(pts, on_branch) if b],
             },
         }
-        return mm.remove_branch(results, centerline([0, 1]), 1, fill_hole=fill_hole)
+        return mm.remove_branch(results, centerline, 1, fill_hole=fill_hole)
 
     def test_branch_touching_the_mesh_twice_leaves_two_openings(self):
         results, _ = self._ring_vessel(fill_hole=False)
@@ -2990,7 +3215,8 @@ class TestDiscretizedVesselTree:
 
         with pytest.raises(ValueError, match="run label_branches_pair first"):
             mm.discretize_vessel_tree(ao, rca, lca, without("lca_branches"))
-        for key in ("aorta_points", "rca_removed_points", "mesh"):
+        removed = ("rca_removed_points", "lca_removed_points")
+        for key in ("aorta_points", *removed, "mesh"):
             with pytest.raises(KeyError, match=key):
                 mm.discretize_vessel_tree(ao, rca, lca, without(key))
         unknown = dict(example_labelled)
@@ -3002,6 +3228,21 @@ class TestDiscretizedVesselTree:
             mm.discretize_vessel_tree(ao, rca, lca, unknown)
         with pytest.raises(ValueError, match="step_size must be a positive number"):
             mm.discretize_vessel_tree(ao, rca, lca, example_labelled, step_size=0.0)
+
+    def test_aorta_is_cut_with_the_points_removed_from_both_vessels(
+        self, example_centerlines, example_labelled, example_tree
+    ):
+        def aorta(tree):
+            return [[(p.x, p.y, p.z) for p in c.points] for c in tree.discretized_aorta]
+
+        points = example_labelled["aorta_points"]
+        half = len(points) // 2
+        for key in ("rca_removed_points", "lca_removed_points"):
+            moved = dict(example_labelled)
+            moved["aorta_points"] = points[:half]
+            moved[key] = example_labelled[key] + points[half:]
+            tree = _example_tree(example_centerlines, moved)
+            assert aorta(tree) == aorta(example_tree)
 
     def test_results_are_only_read(self, example_centerlines, example_labelled):
         results = dict(example_labelled)
@@ -4087,3 +4328,79 @@ def test_write_centerline_vtp_round_trip(tmp_path):
         ]
     )
     np.testing.assert_array_equal(a, b)
+
+
+# ===========================================================================
+# _cutting.cut_labelled_mesh
+# ===========================================================================
+
+
+class TestCutLabelledMesh:
+    @pytest.fixture(autouse=True)
+    def _inputs(self, example_labelled, example_tree):
+        self.results = example_labelled
+        contours = example_tree.rca[0].contours
+        self.contour = contours[len(contours) // 2]
+
+    def test_open_cut_leaves_the_ring_as_the_open_edge(self):
+        cut = cut_labelled_mesh(self.results, self.contour, keep="proximal", cap=False)
+        assert isinstance(cut, LabelledCut)
+        assert cut.cap is None
+        assert cut.kept_side == "proximal"
+        assert 0 < cut.n_kept < len(self.results["mesh"].vertices)
+        assert cut.results is not self.results
+        assert "boundary_points" not in cut.results
+
+        mesh = cut.results["mesh"]
+        index = {tuple(v): i for i, v in enumerate(mesh.vertices.tolist())}
+        ring = [index[p] for p in cut.ring]
+        assert _traces_real_edges(mesh.faces, ring)
+        assert _ring_plane_residual(np.array(cut.ring)) < 1e-9
+        # Without its faces the centre of the cap is not in the mesh.
+        assert len(np.unique(mesh.faces)) == len(mesh.vertices)
+
+    def test_capped_cut_has_the_cap_as_a_mesh(self):
+        cut = cut_labelled_mesh(self.results, self.contour, keep="distal")
+        assert cut.kept_side == "distal"
+        assert isinstance(cut.cap, trimesh.Trimesh)
+        assert len(cut.cap.vertices) == len(cut.ring) + 1
+        assert [tuple(v) for v in cut.cap.vertices[:-1].tolist()] == cut.ring
+        # The ring and the centre carry the labels of the vessel that was cut.
+        rca = set(cut.results["rca_points"])
+        assert {tuple(v) for v in cut.cap.vertices.tolist()} <= rca
+
+    def test_rings_and_seams_follow_the_cut(self):
+        results = dict(self.results)
+        lca, rca = results["lca_points"], results["rca_points"]
+        results["boundary_points_1"] = lca[:5]
+        results["boundary_points"] = lca[:5]
+        results["dist_boundary_points"] = rca[::7]
+        cut = cut_labelled_mesh(results, self.contour, keep="proximal", cap=False)
+        out = cut.results
+        # The LCA is not cut: its ring stays as it is.
+        assert out["boundary_points_1"] == lca[:5]
+        assert out["boundary_points"] == lca[:5]
+        # The seam on the RCA loses what was cut away and keeps its order.
+        seam = out["dist_boundary_points"]
+        assert 0 < len(seam) < len(rca[::7])
+        assert set(seam) <= {tuple(v) for v in out["mesh"].vertices.tolist()}
+        stayed = [p for p in rca[::7] if p in set(seam)]
+        assert [p for p in seam if p in set(stayed)] == stayed
+        # It is no label: the vertices the cut added do not join it.
+        assert len(seam) == len(set(seam))
+        assert not set(cut.ring) <= set(seam)
+        # The given results are left alone.
+        assert results["dist_boundary_points"] == rca[::7]
+
+    def test_invalid_keep(self):
+        with pytest.raises(ValueError, match="keep must be"):
+            cut_labelled_mesh(self.results, self.contour, keep="upper")
+
+    def test_labelled_cut_can_be_made_by_hand(self):
+        cut = LabelledCut(
+            results={}, ring=[(0.0, 0.0, 0.0)], cap=None, kept_side="distal", n_kept=3
+        )
+        assert cut.ring == [(0.0, 0.0, 0.0)]
+        assert cut.cap is None
+        assert (cut.kept_side, cut.n_kept) == ("distal", 3)
+        assert "kept_side" in repr(cut)

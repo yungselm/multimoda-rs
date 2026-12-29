@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 /// each on the faces of its own label (see `SurfaceMesh::vertex_faces`), and computes the
 /// reference points of the tree.
 ///
-/// The aorta is cut from its region together with the vertices removed from the RCA. Every
+/// The aorta is cut from its region together with the vertices removed from the RCA and the
+/// LCA, which lie on the aortic wall where a coronary runs along it. Every
 /// labelled branch id must be a branch of its centerline; a branch's parent comes from
 /// [`Centerline::branch_parents`]. Fails if the aorta or a main vessel (branch 0) fails. A
 /// failing side branch is left out with a warning. The centerlines must be the prepared ones
@@ -34,7 +35,9 @@ pub fn discretize_vessel_tree(
     let (rca_labels, lca_labels) = (labels(Vessel::Rca)?, labels(Vessel::Lca)?);
 
     let mut aorta = labeled.region(region::AORTA).to_vec();
-    aorta.extend_from_slice(labeled.region(Vessel::Rca.removed_region()));
+    for vessel in Vessel::ALL {
+        aorta.extend_from_slice(labeled.region(vessel.removed_region()));
+    }
     aorta.sort_unstable();
     aorta.dedup();
 

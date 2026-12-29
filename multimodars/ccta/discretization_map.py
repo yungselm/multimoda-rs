@@ -24,10 +24,12 @@ def discretize_vessel_tree(
     """Discretize a coronary vessel tree into cross-sectional contours.
 
     Expects *results_dict* to already contain the labelled ``mesh``,
-    ``aorta_points`` and the per-branch labels ``rca_branches`` /
-    ``lca_branches`` (use :func:`label_branches_pair` first). Each branch is cut
-    with planes perpendicular to its centerline branch, using only the mesh
-    faces of its own label, and keeps its branch id in the tree.
+    ``aorta_points``, ``rca_removed_points``, ``lca_removed_points`` and the
+    per-branch labels ``rca_branches`` / ``lca_branches`` (use
+    :func:`label_branches_pair` first). Each branch is cut with planes
+    perpendicular to its centerline branch, using only the mesh faces of its
+    own label, and keeps its branch id in the tree. The aorta is cut from
+    ``aorta_points`` and the vertices removed from either coronary.
 
     ``ao_cl``, ``rca_cl`` and ``lca_cl`` must already be smoothed, resampled and oriented
     (e.g. via :func:`load_centerline` and :func:`prepare_centerline`), and be the

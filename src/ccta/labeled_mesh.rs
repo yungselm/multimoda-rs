@@ -78,8 +78,8 @@ impl Vessel {
 
 /// A mesh and the labels of its vertices.
 ///
-/// Every list of vertices is ascending and names a vertex once. Regions may overlap: the
-/// proximal region is part of its vessel's region.
+/// Every list of vertices of a label is ascending and names a vertex once. Regions may
+/// overlap: the proximal region is part of its vessel's region.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LabeledMesh {
     pub mesh: SurfaceMesh,
@@ -88,6 +88,9 @@ pub struct LabeledMesh {
     /// Vertices of each coronary by the centerline branch they belong to. The lists of a
     /// vessel share no vertex.
     pub branches: BTreeMap<Vessel, BTreeMap<u32, Vec<usize>>>,
+    /// The open rims left where vertices were removed, each in the order of a walk along it
+    /// (`"boundary_points_1"`, `"boundary_points_2"`, ... in the Python dictionary).
+    pub rims: Vec<Vec<usize>>,
 }
 
 impl LabeledMesh {
@@ -97,6 +100,7 @@ impl LabeledMesh {
             mesh,
             regions: BTreeMap::new(),
             branches: BTreeMap::new(),
+            rims: Vec::new(),
         }
     }
 
@@ -121,6 +125,45 @@ impl LabeledMesh {
                 (v.x, v.y, v.z)
             })
             .collect()
+    }
+
+    /// The labels on `mesh`, a changed copy of this mesh in which vertex `v` became
+    /// `new_index[v]` and is gone where that is `None`. A rim keeps its order and loses the
+    /// vertices that are gone.
+    pub fn carried_to(&self, mesh: SurfaceMesh, new_index: &[Option<usize>]) -> LabeledMesh {
+        let carry = |vertices: &[usize]| -> Vec<usize> {
+            let mut carried: Vec<usize> = vertices.iter().filter_map(|&v| new_index[v]).collect();
+            carried.sort_unstable();
+            carried.dedup();
+            carried
+        };
+        LabeledMesh {
+            mesh,
+            regions: self
+                .regions
+                .iter()
+                .map(|(name, vertices)| (name.clone(), carry(vertices)))
+                .collect(),
+            branches: self
+                .branches
+                .iter()
+                .map(|(&vessel, split)| {
+                    let split = split.iter().map(|(&k, v)| (k, carry(v))).collect();
+                    (vessel, split)
+                })
+                .collect(),
+            rims: self
+                .rims
+                .iter()
+                .map(|rim| rim.iter().filter_map(|&v| new_index[v]).collect())
+                .collect(),
+        }
+    }
+
+    /// Every list of labelled vertices, regions and branches alike.
+    pub fn labels_mut(&mut self) -> impl Iterator<Item = &mut Vec<usize>> {
+        let branches = self.branches.values_mut().flat_map(BTreeMap::values_mut);
+        self.regions.values_mut().chain(branches)
     }
 
     /// One flag per vertex of the mesh: whether it is among `vertices`.
@@ -152,9 +195,29 @@ impl VertexLookup {
         Self { last, previous }
     }
 
+    /// The vertex at a point, the last one if there are several.
+    pub fn vertex(&self, (x, y, z): Coords3) -> Option<usize> {
+        self.last.get(&coord_key(x, y, z)).copied()
+    }
+
     /// The vertices at each of `points`, ascending and each once. Fails with the number of
     /// points that are no vertex of the mesh.
     pub fn vertices(&self, points: &[Coords3]) -> Result<Vec<usize>, usize> {
+        match self.found(points) {
+            (found, 0) => Ok(found),
+            (_, missing) => Err(missing),
+        }
+    }
+
+    /// The vertices at those of `points` that are vertices of the mesh, ascending and each
+    /// once.
+    pub fn vertices_on_mesh(&self, points: &[Coords3]) -> Vec<usize> {
+        self.found(points).0
+    }
+
+    /// The vertices at `points`, ascending and each once, and the number of points that are
+    /// no vertex of the mesh.
+    fn found(&self, points: &[Coords3]) -> (Vec<usize>, usize) {
         let mut found = Vec::with_capacity(points.len());
         let mut missing = 0;
         for &(x, y, z) in points {
@@ -171,12 +234,9 @@ impl VertexLookup {
                 i = self.previous[i];
             }
         }
-        if missing > 0 {
-            return Err(missing);
-        }
         found.sort_unstable();
         found.dedup();
-        Ok(found)
+        (found, missing)
     }
 }
 
@@ -221,6 +281,34 @@ mod tests {
         assert_eq!(labeled.region("rca_points"), [] as [usize; 0]);
         assert_eq!(labeled.mask(&[0, 3]), [true, false, false, true]);
         assert_eq!(labeled.coords(&[2]), [(0.0, 1.0, 0.0)]);
+    }
+
+    #[test]
+    fn test_labels_are_carried_to_a_changed_mesh() {
+        let mut labeled = LabeledMesh::new(mesh());
+        labeled.set_region(region::AORTA, vec![0, 1, 3]);
+        labeled
+            .branches
+            .insert(Vessel::Rca, BTreeMap::from([(0, vec![1, 2]), (1, vec![3])]));
+        labeled.rims = vec![vec![3, 0, 2], vec![1]];
+
+        // Vertex 1 is gone, the others move up, and 3 and 0 change places.
+        let smaller = SurfaceMesh::new(&[(0.0, 0.0, 0.0); 3], Vec::new()).unwrap();
+        let carried = labeled.carried_to(smaller, &[Some(2), None, Some(1), Some(0)]);
+        assert_eq!(carried.region(region::AORTA), [0, 2]);
+        assert_eq!(carried.branches[&Vessel::Rca][&0], [1]);
+        assert_eq!(carried.branches[&Vessel::Rca][&1], [0]);
+        assert_eq!(carried.rims, [vec![0, 2, 1], vec![]]);
+        assert_eq!(carried.mesh.vertices.len(), 3);
+
+        let mut lists = 0;
+        for list in carried.clone().labels_mut() {
+            list.push(9);
+            lists += 1;
+        }
+        assert_eq!(lists, 3);
+        assert_eq!(VertexLookup::new(&mesh()).vertex((1.0, 0.0, 0.0)), Some(3));
+        assert_eq!(VertexLookup::new(&mesh()).vertex((7.0, 0.0, 0.0)), None);
     }
 
     #[test]

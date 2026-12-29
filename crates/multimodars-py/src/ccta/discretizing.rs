@@ -105,7 +105,8 @@ pub fn discretize_vessel(
 ///     Prepared centerlines, coronaries with their branches calculated.
 /// results : dict
 ///     The labelled mesh: ``"mesh"``, ``"aorta_points"``,
-///     ``"rca_removed_points"`` and the per-branch labels ``"rca_branches"`` /
+///     ``"rca_removed_points"``, ``"lca_removed_points"`` (the aorta is cut
+///     from these three) and the per-branch labels ``"rca_branches"`` /
 ///     ``"lca_branches"`` (from :func:`label_branches_pair`). Every branch id
 ///     must be a branch of its centerline, and 0 is the main vessel.
 /// step_size : float
@@ -125,8 +126,8 @@ pub fn discretize_vessel(
 ///     :func:`discretize_vessel`), the branch labels are missing, or a labelled
 ///     branch is not in its centerline.
 /// KeyError
-///     If *results* has no ``"mesh"``, ``"aorta_points"`` or
-///     ``"rca_removed_points"``.
+///     If *results* has no ``"mesh"``, ``"aorta_points"``,
+///     ``"rca_removed_points"`` or ``"lca_removed_points"``.
 ///
 /// Warns
 /// -----
@@ -148,7 +149,8 @@ pub fn discretize_vessel_tree(
     step_size: f64,
     n_points: usize,
 ) -> PyResult<PyDiscretizedVesselTree> {
-    for key in [region::AORTA, Vessel::Rca.removed_region()] {
+    let removed = Vessel::ALL.map(Vessel::removed_region);
+    for key in [region::AORTA, removed[0], removed[1]] {
         if !results.contains(key)? {
             return Err(PyKeyError::new_err(key));
         }
@@ -233,16 +235,7 @@ pub fn cut_mesh_at_contour(
     &'static str,
 )> {
     let value_error = pyo3::exceptions::PyValueError::new_err;
-    let keep = match keep {
-        "proximal" => cutting::Keep::Proximal,
-        "distal" => cutting::Keep::Distal,
-        "larger" => cutting::Keep::Larger,
-        other => {
-            return Err(value_error(format!(
-                "keep must be 'larger', 'proximal' or 'distal', got {other:?}"
-            )))
-        }
-    };
+    let keep = cutting::Keep::from_name(keep).map_err(value_error)?;
     let mesh = discretizing::SurfaceMesh::new(&vertices, faces).map_err(value_error)?;
     let plane =
         cutting::CutPlane::from_contour(&contour.to_rust_contour()?).map_err(value_error)?;

@@ -43,6 +43,7 @@ fn python_module(_py: Python, m: pyo3::prelude::Bound<'_, PyModule>) -> PyResult
     ccta::labeling::register(&m)?;
     ccta::morphing::register(&m)?;
     ccta::discretizing::register(&m)?;
+    ccta::regions::register(&m)?;
 
     // Updated class registration
     m.add_class::<PyInputData>()?;

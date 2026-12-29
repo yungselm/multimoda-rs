@@ -153,6 +153,24 @@ impl PyDiscretizedVesselTree {
 }
 
 impl PyDiscretizedVesselTree {
+    /// The tree as the core has it. The cusp points and landmark slices are not kept in
+    /// Python and come back empty.
+    pub fn to_native(&self, py: Python<'_>) -> PyResult<DiscretizedVesselTree> {
+        Ok(DiscretizedVesselTree {
+            discretized_aorta: to_rust_contours(&self.discretized_aorta)?,
+            spacing: self.spacing,
+            rca: to_native_branches(py, &self.rca)?,
+            lca: to_native_branches(py, &self.lca)?,
+            ao_rca: self.ao_rca,
+            ao_lca: self.ao_lca,
+            pts_cusp_rcc: None,
+            pts_cusp_lcc: None,
+            pts_cusp_acc: None,
+            index_stj_slice: None,
+            index_aa: None,
+        })
+    }
+
     pub fn from_native(py: Python<'_>, t: &DiscretizedVesselTree) -> PyResult<Self> {
         Ok(Self {
             discretized_aorta: t.discretized_aorta.iter().map(PyContour::from).collect(),

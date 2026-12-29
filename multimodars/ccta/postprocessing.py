@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from itertools import pairwise
-
 import numpy as np
 import trimesh
 
 from ..multimodars import fill_holes_fan as _fill_holes_fan
+from ..multimodars import fill_ring_on_vessel_wall as _fill_ring_on_vessel_wall
 
 try:
     import pymeshlab
@@ -30,21 +29,6 @@ def manual_hole_fill(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     )
     result.fix_normals()
     return result
-
-
-def _closest_on_polyline(points: np.ndarray, polyline: np.ndarray) -> np.ndarray:
-    """Closest point on the open *polyline* (M, 3) for each of *points* (N, 3)."""
-    if len(polyline) == 1:
-        return np.repeat(polyline, len(points), axis=0)
-    a, b = polyline[:-1], polyline[1:]
-    ab = b - a
-    len_sq = np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-24)
-    # (N, M-1) segment parameters, clamped to the segment.
-    t = np.einsum("nmk,mk->nm", points[:, None, :] - a[None], ab) / len_sq
-    t = np.clip(t, 0.0, 1.0)
-    proj = a[None] + t[..., None] * ab[None]
-    nearest = np.argmin(np.linalg.norm(proj - points[:, None, :], axis=2), axis=1)
-    return proj[np.arange(len(points)), nearest]
 
 
 def fill_ring_on_vessel_wall(
@@ -74,76 +58,10 @@ def fill_ring_on_vessel_wall(
     -------
     (trimesh.Trimesh, (K, 3) array)
         The patched mesh, and the coordinates of the vertices the patch added.
+        A ring of fewer than three vertices is left open: *mesh* itself comes
+        back, with no added vertices.
     """
-    ring_pts = mesh.vertices[ring]
-    n = len(ring_pts)
-    if n < 3:
-        return mesh, np.empty((0, 3))
-    axis = np.asarray(axis, dtype=np.float64)
-
-    ring_foot = _closest_on_polyline(ring_pts, axis)
-    ring_radius = np.linalg.norm(ring_pts - ring_foot, axis=1)
-    mean_radius = ring_radius.mean()
-    # Fallback direction where a vertex sits on the axis (an ostium as wide as
-    # its parent): the ring's mean outward direction.
-    outward = (ring_pts - ring_foot) / np.maximum(ring_radius, 1e-12)[:, None]
-    mean_outward = outward.mean(axis=0)
-    mean_outward /= max(np.linalg.norm(mean_outward), 1e-12)
-
-    centroid = ring_pts.mean(axis=0)
-    edge = np.linalg.norm(np.roll(ring_pts, -1, axis=0) - ring_pts, axis=1).mean()
-    span = np.linalg.norm(ring_pts - centroid, axis=1).mean()
-    n_layers = int(np.clip(round(span / max(edge, 1e-12)), 1, 30))
-
-    def onto_wall(flat: np.ndarray, radius: np.ndarray) -> np.ndarray:
-        foot = _closest_on_polyline(flat, axis)
-        d = flat - foot
-        norm = np.linalg.norm(d, axis=1)
-        d = np.where(
-            (norm > 0.25 * radius)[:, None],
-            d / np.maximum(norm, 1e-12)[:, None],
-            mean_outward,
-        )
-        return foot + radius[:, None] * d
-
-    new_vertices = []
-    for j in range(1, n_layers):
-        t = 1.0 - j / n_layers
-        flat = centroid + t * (ring_pts - centroid)
-        new_vertices.append(onto_wall(flat, t * ring_radius + (1.0 - t) * mean_radius))
-    new_vertices.append(onto_wall(centroid[None], np.array([mean_radius])))
-    added = np.vstack(new_vertices)
-
-    base = len(mesh.vertices)
-    layers = [np.asarray(ring)] + [
-        base + (j - 1) * n + np.arange(n) for j in range(1, n_layers)
-    ]
-    center = base + (n_layers - 1) * n
-    tris: list[list[int]] = []
-    for outer, inner in pairwise(layers):
-        for i in range(n):
-            a, b = outer[i], outer[(i + 1) % n]
-            c, d = inner[i], inner[(i + 1) % n]
-            tris += [[a, b, d], [a, d, c]]
-    last = layers[-1]
-    tris += [[last[i], last[(i + 1) % n], center] for i in range(n)]
-    faces = np.array(tris, dtype=np.int64)
-
-    # The patch walks the ring edge ring[0] -> ring[1], so a consistently
-    # oriented mesh must walk it the other way in the face already on that edge.
-    r0, r1 = ring[0], ring[1]
-    on_edge = mesh.faces[
-        (mesh.faces == r0).any(axis=1) & (mesh.faces == r1).any(axis=1)
-    ]
-    if any((f[k], f[(k + 1) % 3]) == (r0, r1) for f in on_edge for k in range(3)):
-        faces = faces[:, ::-1]
-
-    patched = trimesh.Trimesh(
-        vertices=np.vstack([mesh.vertices, added]),
-        faces=np.vstack([mesh.faces, faces]),
-        process=False,
-    )
-    return patched, added
+    return _fill_ring_on_vessel_wall(mesh, ring, axis)
 
 
 def postprocess_stitched_mesh(
