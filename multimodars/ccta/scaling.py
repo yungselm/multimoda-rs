@@ -1,22 +1,22 @@
 from __future__ import annotations
 
-import numpy as np
-import trimesh
-from scipy.spatial import cKDTree
+from typing import TYPE_CHECKING
 
+import trimesh
+
+from ..multimodars import find_aorta_scaling as _find_aorta_scaling
+from ..multimodars import find_aortic_wall_scaling as _find_aortic_wall_scaling
 from ..multimodars import (
-    PyCenterline,
-    PyDiscretizedVesselTree,
-    PyFrame,
-    adjust_radius_centerline_morphing,
-    find_aortic_scaling,
-    find_proximal_distal_scaling,
+    find_distal_and_proximal_scaling as _find_distal_and_proximal_scaling,
 )
 from ..multimodars import (
-    find_aortic_wall_scaling as _find_aortic_wall_scaling,
+    scale_region_centerline_morphing as _scale_region_centerline_morphing,
 )
-from ._results import map_point_lists
-from .scaling_helpers import _extract_wall_from_frames
+from ..multimodars import sync_results_to_mesh as _sync_results_to_mesh
+from ..multimodars import sync_tree_to_mesh as _sync_tree_to_mesh
+
+if TYPE_CHECKING:
+    from ..multimodars import PyCenterline, PyDiscretizedVesselTree, PyFrame
 
 
 def scale_region_centerline_morphing(
@@ -30,7 +30,7 @@ def scale_region_centerline_morphing(
 
     Each vertex in *region_points* is displaced along the direction from the
     nearest centerline point outward (positive *radius_adjustment_mm*) or
-    inward (negative).
+    inward (negative).  Runs in Rust.
 
     Without *branch_points* the nearest point may lie on any branch, so a
     vertex near a junction can be pushed away from the wrong branch.  With
@@ -60,6 +60,11 @@ def scale_region_centerline_morphing(
     trimesh.Trimesh
         A new mesh with the selected region scaled.
 
+    Raises
+    ------
+    ValueError
+        If there are vertices to scale and *centerline* has no points.
+
     Warns
     -----
     If no vertices matching *region_points* are found in the mesh, a warning
@@ -75,89 +80,14 @@ def scale_region_centerline_morphing(
     ``-radius_adjustment_mm`` does not return them exactly; every other vertex
     returns exactly (as long as its nearest centerline point stays the same).
     """
-    scaled_mesh = mesh.copy()
-
-    region_vertex_indices_list: list[int] = []
-    region_set = set(region_points)
-
-    for idx, vertex in enumerate(scaled_mesh.vertices):
-        if tuple(vertex) in region_set:
-            region_vertex_indices_list.append(idx)
-
-    region_vertex_indices = np.array(region_vertex_indices_list)
-
-    if len(region_vertex_indices) == 0:
-        print("Warning: No vertices found for scaling region")
-        return scaled_mesh
-
-    print(f"\nScaling {len(region_vertex_indices)} vertices around {centerline}")
-    print(f"Radius adjustment: {np.round(radius_adjustment_mm, 2)} mm")
-
-    vertices = np.array(scaled_mesh.vertices, dtype=np.float64)
-    before = vertices[region_vertex_indices].copy()
-    for indices, axis in _morph_axes(
-        vertices, region_vertex_indices, centerline, branch_points
-    ):
-        adjusted_points = adjust_radius_centerline_morphing(
-            centerline=axis,
-            points=[tuple(v) for v in vertices[indices]],
-            radius_adjustment_mm=radius_adjustment_mm,
-        )
-        vertices[indices] = np.array(adjusted_points, dtype=np.float64)
-
-    if radius_adjustment_mm < 0.0:
-        moved = np.linalg.norm(vertices[region_vertex_indices] - before, axis=1)
-        # Vertices on the centerline do not move at all.
-        clamped = np.count_nonzero(
-            (moved > 0.0) & (moved < -radius_adjustment_mm - 1e-9)
-        )
-        if clamped:
-            print(
-                f"Warning: {clamped} of {len(moved)} vertices would have come "
-                "closer to their centerline than 10% of their distance to it (or "
-                "through it); they were stopped there, and scaling back by "
-                f"{-radius_adjustment_mm} mm will not return them exactly"
-            )
-
-    # Assigning the array clears the mesh cache
-    scaled_mesh.vertices = vertices
-
-    return scaled_mesh
-
-
-def _morph_axes(
-    vertices: np.ndarray,
-    region_indices: np.ndarray,
-    centerline: PyCenterline,
-    branch_points: dict[int, list] | None,
-) -> list[tuple[np.ndarray, PyCenterline]]:
-    """Region vertex indices grouped by the centerline they are morphed around.
-
-    Every labelled branch gets its own branch of *centerline*.  Vertices without
-    a usable label keep the whole *centerline*.
-    """
-    if not branch_points:
-        return [(region_indices, centerline)]
-    branch_of: dict[tuple, int] = {}
-    present = set(centerline.branch_ids())
-    for branch_id, points in branch_points.items():
-        if branch_id in present:
-            branch_of.update((tuple(p), branch_id) for p in points)
-    labels = np.array([branch_of.get(tuple(vertices[i]), -1) for i in region_indices])
-    groups = [
-        (region_indices[labels == b], centerline.get_branch(int(b)))
-        for b in np.unique(labels)
-        if b >= 0
-    ]
-    rest = region_indices[labels < 0]
-    if len(rest):
-        groups.append((rest, centerline))
-    return groups
+    return _scale_region_centerline_morphing(
+        mesh, region_points, centerline, radius_adjustment_mm, branch_points
+    )
 
 
 def find_distal_and_proximal_scaling(
-    frames,
-    centerline,
+    frames: list[PyFrame],
+    centerline: PyCenterline,
     results: dict,
     dist_range: int = 3,
     prox_range: int = 2,
@@ -165,9 +95,9 @@ def find_distal_and_proximal_scaling(
     """Compute the optimal radial scaling factors for the proximal and distal segments.
 
     Collects lumen wall points from the first *prox_range* and last *dist_range*
-    imaging frames as reference geometry, then calls the Rust
-    ``find_proximal_distal_scaling`` routine to find the scaling factors that
-    best match the anomalous segment endpoints to those references.
+    imaging frames as reference geometry, then finds the scaling factors that
+    best match the two ends of the anomalous segment to those references.
+    Runs in Rust.
 
     Parameters
     ----------
@@ -190,29 +120,15 @@ def find_distal_and_proximal_scaling(
         Optimal radial scaling factor for the proximal segment.
     dist_scaling : float
         Optimal radial scaling factor for the distal segment.
+
+    Raises
+    ------
+    ValueError
+        If *dist_range* or *prox_range* is 0, or *centerline* has no points.
     """
-    frame_points_dist = [
-        (p.x, p.y, p.z) for f in frames[-dist_range:] for p in f.lumen.points
-    ]
-    frame_points_prox = [
-        (p.x, p.y, p.z) for f in frames[0:prox_range] for p in f.lumen.points
-    ]
-    n_anomalous_points = len(results["anomalous_points"])
-    n_section: int = int(np.ceil(0.25 * n_anomalous_points))
-
-    print("\nFinding best proximal/distal radial scaling factors...")
-    prox_scaling, dist_scaling = find_proximal_distal_scaling(
-        results["anomalous_points"],
-        n_section,
-        n_section,
-        centerline,
-        frame_points_prox,
-        frame_points_dist,
+    return _find_distal_and_proximal_scaling(
+        frames, centerline, results, dist_range, prox_range
     )
-    print(f"Proximal scaling: {np.round(prox_scaling, 2)} mm")
-    print(f"Distal scaling: {np.round(dist_scaling, 2)} mm")
-
-    return prox_scaling, dist_scaling
 
 
 def find_aorta_scaling(
@@ -223,9 +139,15 @@ def find_aorta_scaling(
     """Compute the optimal radial scaling factor for the aortic region.
 
     Extracts reconstructed wall points from the intravascular frames (using
-    ``aortic_thickness`` and the ``"Wall"`` extras) as a reference, then calls
-    the Rust ``find_aortic_scaling`` routine to determine the factor that best
-    aligns the removed RCA points to those references.
+    ``aortic_thickness`` and the ``"Wall"`` extras) as a reference, then finds
+    the factor that best aligns the removed RCA points to those references.
+    Runs in Rust.
+
+    Only the half of the ``"Wall"`` contour on the side of the coronary is
+    used (``point_index`` below half the number of lumen points): the lumen
+    moved outwards by 1 mm, which follows the shape of the vessel.  The other
+    half is the block of the aortic wall.  The wall of the last frame that has
+    an ``aortic_thickness`` is taken.
 
     Parameters
     ----------
@@ -236,27 +158,19 @@ def find_aorta_scaling(
         Centerline of the aortic region.
     results : dict
         Labelled results dictionary containing ``"rca_removed_points"``.
-    debug_plot : bool, optional
-        Reserved for future use; currently unused.  Default is ``True``.
 
     Returns
     -------
     float
         Optimal radial scaling factor for the aortic segment.
+
+    Raises
+    ------
+    ValueError
+        If no frame has an ``aortic_thickness``, if a frame that has one has
+        no ``"Wall"`` extras or empty ones, or if *cl_aorta* has no points.
     """
-    reference_points = _extract_wall_from_frames(frames)
-    if reference_points is None:
-        raise ValueError("No aortic wall points found in frames for scaling reference")
-
-    print("\nFinding best aortic radial scaling factor...")
-    scaling = find_aortic_scaling(
-        results["rca_removed_points"],  # For now work with removed points
-        reference_points,
-        cl_aorta,
-    )
-    print(f"Aortic scaling: {np.round(scaling, 2)} mm")
-
-    return scaling
+    return _find_aorta_scaling(frames, cl_aorta, results)
 
 
 def find_aortic_wall_scaling(
@@ -269,7 +183,8 @@ def find_aortic_wall_scaling(
     to the point on the first quarter towards the aortic wall of the first round
     lumen (marking the end of the intramural course).
 
-    End of the intramural course is defined as the first lumen with an elliptic ratio <1.3
+    End of the intramural course is defined as the first lumen with an elliptic ratio <1.3.
+    Runs in Rust.
 
     Parameters
     ----------
@@ -278,33 +193,19 @@ def find_aortic_wall_scaling(
     cl_aorta : PyCenterline
         Centerline of the aortic region.
     results : dict
-        Labelled results dictionary containing ``"rca_removed_points"``.
+        Labelled results dictionary containing ``"aorta_points"``.
 
     Returns
     -------
     float
         Optimal radial scaling factor for the aortic wall.
+
+    Raises
+    ------
+    ValueError
+        If no frame has a lumen with an elliptic ratio <1.3.
     """
-    ref_point = None
-
-    print("\nFinding best aortic wall radial scaling factor...")
-    for frame in frames:
-        elliptic_ratio = frame.lumen.get_elliptic_ratio()
-        if elliptic_ratio < 1.3:
-            print(f"elliptic ratio <1.3 for frame index {frame.id}")
-            point_idx = len(frame.lumen) // 4
-            ref_point_ir = frame.lumen.points[point_idx]
-            ref_point = (ref_point_ir.x, ref_point_ir.y, ref_point_ir.z)
-            break
-        else:
-            continue
-
-    if ref_point is None:
-        raise ValueError("No coronary reference point found")
-    scaling = _find_aortic_wall_scaling(cl_aorta, ref_point, results["aorta_points"])
-    print(f"Aortic wall scaling: {np.round(scaling, 2)} mm")
-
-    return scaling
+    return _find_aortic_wall_scaling(frames, cl_aorta, results)
 
 
 def sync_results_to_mesh(
@@ -317,7 +218,7 @@ def sync_results_to_mesh(
     Use this after :func:`scale_region_centerline_morphing` to keep the stored
     point lists consistent with the new vertex positions.  The two meshes must
     have the same vertex count and ordering (only positions change, no vertices
-    are added or removed).
+    are added or removed).  Runs in Rust.
 
     Parameters
     ----------
@@ -332,17 +233,17 @@ def sync_results_to_mesh(
     -------
     dict
         Updated *results* with ``"mesh"`` replaced by *new_mesh* and all
-        coordinate lists remapped to the new vertex positions.
+        coordinate lists remapped to the new vertex positions.  That is every
+        list of points, the boundary rings included, and every list in a
+        ``"..._branches"`` dictionary.  A list keeps its order.  Points that
+        are not vertices of *old_mesh* are left out.
+
+    Raises
+    ------
+    ValueError
+        If the two meshes differ in their number of vertices.
     """
-    old_coord_to_idx = {tuple(v): i for i, v in enumerate(old_mesh.vertices)}
-
-    def remap(pts: list) -> list:
-        indices = [old_coord_to_idx.get(tuple(p)) for p in pts]
-        return [tuple(new_mesh.vertices[i]) for i in indices if i is not None]
-
-    updated = map_point_lists(results, remap)
-    updated["mesh"] = new_mesh
-    return updated
+    return _sync_results_to_mesh(results, old_mesh, new_mesh)
 
 
 def sync_tree_to_mesh(
@@ -361,7 +262,7 @@ def sync_tree_to_mesh(
     knowing which region a contour belongs to.  Use it after every
     :func:`scale_region_centerline_morphing`, next to
     :func:`sync_results_to_mesh`, so the stitch (which reads the tree) sees the
-    scaled vessels.
+    scaled vessels.  Runs in Rust.
 
     Parameters
     ----------
@@ -372,48 +273,19 @@ def sync_tree_to_mesh(
         The mesh before and after the vertices were moved, with the same vertex
         count and ordering.
     k : int, optional
-        Number of nearest vertices each contour point follows (default 4).
+        Number of nearest vertices each contour point follows (default 4), at
+        most the number of vertices.
 
     Returns
     -------
     PyDiscretizedVesselTree
         *tree*, with every contour (aorta and branches) and its centroid and
-        the two ostium points moved, and the reference points recomputed.
+        the two ostium points moved, and the reference points recomputed.  If
+        no vertex moved, it is left as it is.
+
+    Raises
+    ------
+    ValueError
+        If the two meshes differ in their number of vertices, or *k* is 0.
     """
-    old = np.asarray(old_mesh.vertices, dtype=np.float64)
-    new = np.asarray(new_mesh.vertices, dtype=np.float64)
-    if new.shape != old.shape:
-        raise ValueError(
-            "sync_tree_to_mesh needs meshes with the same vertices, only moved"
-        )
-    shift = new - old
-    if not np.any(shift):
-        return tree
-    lookup = cKDTree(old)
-
-    def follow(xyz: np.ndarray) -> np.ndarray:
-        dist, idx = lookup.query(xyz, k=k)
-        weight = 1.0 / np.maximum(dist, 1e-9)
-        weight /= weight.sum(axis=1, keepdims=True)
-        return xyz + (shift[idx] * weight[..., None]).sum(axis=1)
-
-    def moved(contours: list) -> list:
-        for contour in contours:
-            points = contour.points
-            xyz = follow(np.array([(p.x, p.y, p.z) for p in points], dtype=np.float64))
-            for p, (x, y, z) in zip(points, xyz):
-                p.x, p.y, p.z = float(x), float(y), float(z)
-            contour.points = points
-            contour.compute_centroid()
-        return contours
-
-    tree.discretized_aorta = moved(tree.discretized_aorta)
-    for vessel in ("rca", "lca"):
-        branches = getattr(tree, vessel)
-        for branch in branches.values():
-            branch.contours = moved(branch.contours)
-        setattr(tree, vessel, branches)
-    ostia = follow(np.array([tree.ao_rca, tree.ao_lca], dtype=np.float64))
-    tree.ao_rca, tree.ao_lca = ((float(x), float(y), float(z)) for x, y, z in ostia)
-    tree.calculate_ref_pts()
-    return tree
+    return _sync_tree_to_mesh(tree, old_mesh, new_mesh, k)

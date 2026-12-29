@@ -4,3 +4,4 @@ pub mod labeling;
 pub mod morphing;
 pub mod regions;
 mod results;
+pub mod scaling;

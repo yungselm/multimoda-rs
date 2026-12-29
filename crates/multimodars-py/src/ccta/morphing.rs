@@ -11,7 +11,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(adjust_radius_centerline_morphing, m)?)?;
     m.add_function(wrap_pyfunction!(find_proximal_distal_scaling, m)?)?;
     m.add_function(wrap_pyfunction!(find_aortic_scaling, m)?)?;
-    m.add_function(wrap_pyfunction!(find_aortic_wall_scaling, m)?)?;
     m.add_function(wrap_pyfunction!(fix_mesh_winding, m)?)?;
     m.add_function(wrap_pyfunction!(fill_holes_fan, m)?)?;
     Ok(())
@@ -136,45 +135,6 @@ pub fn find_aortic_scaling(
         &intramural_points,
         &reference_points,
         &rust_centerline,
-    );
-    Ok(dist)
-}
-
-/// Find the optimal aortic wall scaling for coronary artery anomalies
-/// using aortic points and the aortic centerline.
-/// Additionally needs a reference point on the first quarter of the first round lumen.
-/// Projects a vector from the centerline point to the reference point on the coronary
-/// and finds the best scaling along this vector
-///
-/// Parameters
-/// ----------
-/// centerline : PyCenterline
-///     Centerline of the aorta.
-/// ref_pt_coronary : tuple of float
-///     ``(x, y, z)`` coordinates of the first round ref point.
-/// aortic_pts : list of tuple of float
-///     Reference ``(x, y, z)`` points from the CCTA mesh.
-///
-/// Returns
-/// -------
-/// scaling : float
-///     Optimal scaling distance for the aortic wall.
-///
-/// Examples
-/// --------
-/// >>> import multimodars as mm
-/// >>>
-#[pyfunction]
-pub fn find_aortic_wall_scaling(
-    cl_aorta: PyCenterline,
-    ref_pt_coronary: Point3D,
-    aortic_pts: Vec<Point3D>,
-) -> PyResult<f64> {
-    let rust_centerline = cl_aorta.to_rust_centerline();
-    let dist = scaling::centerline_based_wall_diameter_optimization(
-        &rust_centerline,
-        &ref_pt_coronary,
-        &aortic_pts,
     );
     Ok(dist)
 }

@@ -27,6 +27,20 @@ impl Spacing for Centerline {
     }
 }
 
+/// `Centerline(len=288, spacing=1.00 mm, branches=4)`: the number of points, the median
+/// distance between those of branch 0 and the number of branch ids.
+impl std::fmt::Display for Centerline {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Centerline(len={}, spacing={:.2} mm, branches={})",
+            self.points.len(),
+            self.median_spacing().unwrap_or(1.0),
+            self.branch_start_indices.len(),
+        )
+    }
+}
+
 impl Centerline {
     /// Range of branch `branch_id` in `points`, or `None` if the id was never assigned. A
     /// removed branch gives an empty range.

@@ -1,6 +1,6 @@
 use super::py_centerline_point::PyCenterlinePoint;
 use super::py_contour_point::PyContourPoint;
-use multimodars::types::native::{Centerline, ContourPoint, Spacing};
+use multimodars::types::native::{Centerline, ContourPoint};
 use pyo3::prelude::*;
 
 /// Python representation of a vessel centerline.
@@ -66,12 +66,7 @@ impl PyCenterline {
     }
 
     fn __repr__(&self) -> String {
-        format!(
-            "Centerline(len={}, spacing={:.2} mm, branches={:?})",
-            self.points.len(),
-            self.median_spacing(),
-            self.branch_start_indices.len(),
-        )
+        self.to_rust_centerline().to_string()
     }
 
     fn __str__(&self) -> String {
@@ -487,10 +482,6 @@ impl PyCenterline {
             points: self.points.iter().map(|p| p.into()).collect(),
             branch_start_indices: self.branch_start_indices.clone(),
         }
-    }
-
-    pub(crate) fn median_spacing(&self) -> f64 {
-        self.to_rust_centerline().median_spacing().unwrap_or(1.0)
     }
 }
 

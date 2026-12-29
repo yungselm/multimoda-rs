@@ -171,6 +171,20 @@ impl PyDiscretizedVesselTree {
         })
     }
 
+    /// Takes the contours, reference points and ostium points of `tree`, which must have the
+    /// branches of this one. The branch objects stay the same, so references held in Python
+    /// see the update.
+    pub fn update_from_native(&mut self, py: Python<'_>, tree: &DiscretizedVesselTree) {
+        self.discretized_aorta = tree.discretized_aorta.iter().map(PyContour::from).collect();
+        for (py_branches, branches) in [(&self.rca, &tree.rca), (&self.lca, &tree.lca)] {
+            for (id, branch) in branches {
+                *py_branches[id].borrow_mut(py) = PyDiscretizedBranch::from_native(branch);
+            }
+        }
+        self.ao_rca = tree.ao_rca;
+        self.ao_lca = tree.ao_lca;
+    }
+
     pub fn from_native(py: Python<'_>, t: &DiscretizedVesselTree) -> PyResult<Self> {
         Ok(Self {
             discretized_aorta: t.discretized_aorta.iter().map(PyContour::from).collect(),

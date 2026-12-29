@@ -75,6 +75,33 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   `tree_slice`, `open_boundary_edges`, `order_boundary_rings`, `clean_open_boundary`,
   `fill_ring_on_vessel_wall`), `LabeledMesh::rims` (the rings of the openings a removal left,
   `"boundary_points_1"`, ... in Python) with `LabeledMesh::carried_to`, and `Keep::from_name`.
+- `scale_region_centerline_morphing`, `find_distal_and_proximal_scaling`, `find_aorta_scaling`,
+  `find_aortic_wall_scaling`, `sync_results_to_mesh` and `sync_tree_to_mesh` are computed in
+  Rust (`src/ccta/scaling.rs`); the Python functions only call them. They return the same
+  values and print the same messages. What differs:
+  - `find_distal_and_proximal_scaling` raises a `ValueError` for `dist_range=0` or
+    `prox_range=0`. Before, `dist_range=0` took every frame as the distal reference and
+    `prox_range=0` gave a proximal scaling of 1.8e308.
+  - The error of `find_aorta_scaling` for a frame without `"Wall"` extras names the frame
+    (`No Wall extras found for frame 7`, was `frame ?`). Without any frames it is the
+    `ValueError` for a missing aortic wall, no `IndexError`.
+  - `sync_results_to_mesh` raises a `ValueError` if the two meshes differ in their number of
+    vertices.
+  - `sync_tree_to_mesh` accepts `k=1`, takes all vertices if `k` is larger than their number,
+    and raises a `ValueError` for `k=0`.
+  - `scale_region_centerline_morphing` needs a `PyCenterline` also when no vertex is scaled
+    (`None` passed before). A centerline without points raises a `ValueError` where there is
+    something to scale or compare; it was a Rust panic.
+  - A scaling of 1.8e308 (nothing to compare: no anomalous points, no removed points) is
+    printed as `inf` without numpy's overflow warning.
+  - The binding `multimodars.multimodars.find_aortic_wall_scaling` takes the frames, the aortic
+    centerline and `results`, like `multimodars.find_aortic_wall_scaling`. The one that took a
+    reference point and a list of points is gone.
+  - `multimodars/ccta/scaling_helpers.py` is removed, its one function is in the core.
+- New in the core: `ccta::scaling` with the six functions under their Python names
+  (`extract_wall_from_frames` for the wall reference; `sync_results_to_mesh` is not needed
+  where labels are vertex numbers), `morphing::scaling::morph_point`, `Display` for
+  `Centerline`, and `report::python_float` / `rounded_to_cents` for numbers in messages.
 
 ## [0.14.0]
 

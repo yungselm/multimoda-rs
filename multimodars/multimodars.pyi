@@ -1112,11 +1112,41 @@ def find_aortic_scaling(
     reference_points: list[tuple[float, float, float]],
     centerline: PyCenterline,
 ) -> float: ...
-def find_aortic_wall_scaling(
+def scale_region_centerline_morphing(
+    mesh: trimesh.Trimesh,
+    region_points: Collection,
     centerline: PyCenterline,
-    ref_pt_coronary: tuple[float, float, float],
-    aortic_pts: list[tuple[float, float, float]],
+    radius_adjustment_mm: float,
+    branch_points: dict[int, list] | None = ...,
+) -> trimesh.Trimesh: ...
+def find_distal_and_proximal_scaling(
+    frames: list[PyFrame],
+    centerline: PyCenterline,
+    results: dict,
+    dist_range: int = ...,
+    prox_range: int = ...,
+) -> tuple[float, float]: ...
+def find_aorta_scaling(
+    frames: list[PyFrame],
+    cl_aorta: PyCenterline,
+    results: dict,
 ) -> float: ...
+def find_aortic_wall_scaling(
+    frames: list[PyFrame],
+    cl_aorta: PyCenterline,
+    results: dict,
+) -> float: ...
+def sync_results_to_mesh(
+    results: dict,
+    old_mesh: trimesh.Trimesh,
+    new_mesh: trimesh.Trimesh,
+) -> dict: ...
+def sync_tree_to_mesh(
+    tree: PyDiscretizedVesselTree,
+    old_mesh: trimesh.Trimesh,
+    new_mesh: trimesh.Trimesh,
+    k: int = ...,
+) -> PyDiscretizedVesselTree: ...
 def label_geometry(
     mesh: object,
     centerline_aorta: PyCenterline,

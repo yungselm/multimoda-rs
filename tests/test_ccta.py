@@ -60,6 +60,9 @@ from multimodars.ccta.postprocessing import (
     postprocess_stitched_mesh,
 )
 from multimodars.ccta.scaling import (
+    find_aorta_scaling,
+    find_aortic_wall_scaling,
+    find_distal_and_proximal_scaling,
     scale_region_centerline_morphing,
     sync_results_to_mesh,
 )
@@ -956,6 +959,57 @@ class TestSyncResultsToMesh:
         updated = sync_results_to_mesh(grid_results, grid_mesh, new_mesh)
         assert len(updated["rca_points"]) == n_rca_before
 
+    @staticmethod
+    def _shifted(mesh, by=(0.0, 0.0, 5.0)):
+        return trimesh.Trimesh(mesh.vertices + by, mesh.faces, process=False)
+
+    def test_lists_keep_their_order_and_lose_what_is_not_on_the_old_mesh(
+        self, grid_mesh
+    ):
+        v = [tuple(p) for p in grid_mesh.vertices.tolist()]
+        ring = [v[4], v[0], v[8], v[0]]
+        results = {
+            "mesh": grid_mesh,
+            "boundary_points_1": ring,
+            "prox_boundary_points": [v[2], (9.0, 9.0, 9.0), v[1]],
+        }
+        updated = sync_results_to_mesh(results, grid_mesh, self._shifted(grid_mesh))
+        assert updated["boundary_points_1"] == [(x, y, z + 5.0) for x, y, z in ring]
+        assert updated["prox_boundary_points"] == [
+            (v[2][0], v[2][1], 5.0),
+            (v[1][0], v[1][1], 5.0),
+        ]
+        # The dictionary that was passed keeps its lists.
+        assert results["boundary_points_1"] == ring
+
+    def test_branch_labels_are_moved(self, grid_mesh):
+        v = [tuple(p) for p in grid_mesh.vertices.tolist()]
+        results = {"mesh": grid_mesh, "rca_branches": {0: [v[3], v[4]], 2: []}}
+        updated = sync_results_to_mesh(results, grid_mesh, self._shifted(grid_mesh))
+        assert updated["rca_branches"] == {
+            0: [(v[3][0], v[3][1], 5.0), (v[4][0], v[4][1], 5.0)],
+            2: [],
+        }
+
+    def test_what_is_no_list_of_points_stays(self, grid_mesh):
+        v = [tuple(p) for p in grid_mesh.vertices.tolist()]
+        other = {
+            "numbers": [1, 2, 3],
+            "name": "case",
+            "a_tuple": (v[0], v[1]),
+            "settings": {"points": [v[0]]},
+        }
+        updated = sync_results_to_mesh(
+            {"mesh": grid_mesh, **other}, grid_mesh, self._shifted(grid_mesh)
+        )
+        assert {k: updated[k] for k in other} == other
+
+    def test_rejects_meshes_with_another_number_of_vertices(
+        self, grid_results, grid_mesh
+    ):
+        with pytest.raises(ValueError, match="same vertices"):
+            sync_results_to_mesh(grid_results, grid_mesh, trimesh.creation.icosphere())
+
 
 # ===========================================================================
 # manipulating.order_points_list
@@ -1001,18 +1055,43 @@ class TestOrderPointsList:
 
 class TestScaleRegionCenterlineMorphing:
     def test_no_matching_vertices_returns_copy(self, grid_mesh, capsys):
-        """Passing points not on the mesh triggers the warning path (no Rust call)."""
+        """Passing points not on the mesh only prints the warning."""
+        _, centerline = self._cylinder()
         result = scale_region_centerline_morphing(
             grid_mesh,
             region_points=[(999.0, 999.0, 999.0)],
-            centerline=None,  # never reached
+            centerline=centerline,
             radius_adjustment_mm=1.0,
         )
         captured = capsys.readouterr()
-        assert "Warning" in captured.out
-        assert len(result.vertices) == len(grid_mesh.vertices)
+        assert captured.out == "Warning: No vertices found for scaling region\n"
+        np.testing.assert_array_equal(result.vertices, grid_mesh.vertices)
         # Must be a copy, not the same object
         assert result is not grid_mesh
+
+    def test_only_the_region_moves_and_the_mesh_is_left_alone(self, capsys):
+        mesh, centerline = self._cylinder(radius=1.5)
+        before = mesh.vertices.copy()
+        region = [tuple(v) for v in mesh.vertices[:24]]
+        result = scale_region_centerline_morphing(mesh, region, centerline, 0.5)
+        np.testing.assert_array_equal(mesh.vertices, before)
+        np.testing.assert_array_equal(result.vertices[24:], before[24:])
+        np.testing.assert_allclose(
+            np.linalg.norm(result.vertices[:24, :2], axis=1), 2.0, atol=1e-12
+        )
+        assert capsys.readouterr().out == (
+            "\nScaling 24 vertices around Centerline(len=49, spacing=0.50 mm, "
+            "branches=1)\nRadius adjustment: 0.5 mm\n"
+        )
+
+    def test_region_points_may_be_an_array(self):
+        mesh, centerline = self._cylinder()
+        region = mesh.vertices[:24]
+        from_array = scale_region_centerline_morphing(mesh, region, centerline, 0.5)
+        from_list = scale_region_centerline_morphing(
+            mesh, [tuple(v) for v in region], centerline, 0.5
+        )
+        np.testing.assert_array_equal(from_array.vertices, from_list.vertices)
 
     def test_branch_points_morph_around_the_labelled_branch(self, example_centerlines):
         """A vertex next to branch 1 but labelled branch 0 moves away from branch 0."""
@@ -1099,6 +1178,158 @@ def _vertex_beside_branch(centerline, branch_id: int) -> tuple[float, float, flo
     points = centerline.get_branch(branch_id).points_as_tuples()
     x, y, z = points[len(points) // 2]
     return (x + 0.5, y, z)
+
+
+# ===========================================================================
+# scaling.find_distal_and_proximal_scaling, find_aorta_scaling,
+# find_aortic_wall_scaling
+# ===========================================================================
+
+
+def _ellipse(z: float, a: float, b: float, n: int = 16) -> list[tuple]:
+    """An ellipse around the z axis at *z* with half axes *a* (x) and *b* (y)."""
+    angles = 2 * np.pi * np.arange(n) / n
+    return [(a * np.cos(t), b * np.sin(t), z) for t in angles]
+
+
+def _scaling_frame(index, lumen, wall=None, aortic_thickness=None) -> PyFrame:
+    def contour(points, kind, thickness=None):
+        return PyContour(
+            id=index,
+            original_frame=index,
+            points=[
+                PyContourPoint(
+                    frame_index=index, point_index=k, x=x, y=y, z=z, aortic=False
+                )
+                for k, (x, y, z) in enumerate(points)
+            ],
+            centroid=tuple(np.mean(points, axis=0)) if points else (0.0, 0.0, 0.0),
+            aortic_thickness=thickness,
+            pulmonary_thickness=None,
+            kind=kind,
+        )
+
+    lumen_contour = contour(lumen, "Lumen", aortic_thickness)
+    return PyFrame(
+        id=index,
+        centroid=lumen_contour.centroid,
+        lumen=lumen_contour,
+        extras={} if wall is None else {"Wall": contour(wall, "Wall")},
+        reference_point=None,
+    )
+
+
+class TestFindScalings:
+    @staticmethod
+    def _z_axis(n=10):
+        from multimodars._converters import numpy_to_centerline
+
+        return numpy_to_centerline(
+            np.column_stack([np.zeros(n), np.zeros(n), np.arange(float(n))])
+        )
+
+    @staticmethod
+    def _tube(radius=2.0):
+        return [p for z in range(10) for p in _ellipse(float(z), radius, radius)]
+
+    def _pullback(self):
+        """Wider than the vessel (radius 2) at its start, narrower at its end."""
+        return [
+            _scaling_frame(0, _ellipse(0.0, 2.5, 2.5)),
+            _scaling_frame(1, _ellipse(1.0, 2.5, 2.5)),
+            _scaling_frame(2, _ellipse(8.0, 1.5, 1.5)),
+            _scaling_frame(3, _ellipse(9.0, 1.5, 1.5)),
+        ]
+
+    def test_ends_are_scaled_to_the_frames(self, capsys):
+        results = {"anomalous_points": self._tube()}
+        proximal, distal = find_distal_and_proximal_scaling(
+            self._pullback(), self._z_axis(), results, dist_range=2, prox_range=2
+        )
+        assert proximal == pytest.approx(0.5)
+        assert distal == pytest.approx(-0.5)
+        assert capsys.readouterr().out == (
+            "\nFinding best proximal/distal radial scaling factors...\n"
+            "Proximal scaling: 0.5 mm\nDistal scaling: -0.5 mm\n"
+        )
+
+    def test_the_ranges_say_how_many_frames_are_the_reference(self):
+        # With all four frames as reference neither end fits a single radius.
+        results = {"anomalous_points": self._tube()}
+        frames, centerline = self._pullback(), self._z_axis()
+        narrow = find_distal_and_proximal_scaling(frames, centerline, results, 1, 1)
+        assert narrow == pytest.approx((0.5, -0.5))
+        beyond = find_distal_and_proximal_scaling(frames, centerline, results, 99, 99)
+        assert beyond != pytest.approx((0.5, -0.5))
+
+    def test_a_range_of_no_frames_is_rejected(self):
+        results = {"anomalous_points": self._tube()}
+        for ranges in (dict(dist_range=0), dict(prox_range=0)):
+            with pytest.raises(ValueError, match="at least 1"):
+                find_distal_and_proximal_scaling(
+                    self._pullback(), self._z_axis(), results, **ranges
+                )
+
+    def test_results_must_hold_the_points_to_compare(self):
+        frames, centerline = self._pullback(), self._z_axis()
+        with pytest.raises(KeyError, match="anomalous_points"):
+            find_distal_and_proximal_scaling(frames, centerline, {})
+        with pytest.raises(KeyError, match="rca_removed_points"):
+            find_aorta_scaling(frames, centerline, {})
+        with pytest.raises(KeyError, match="aorta_points"):
+            find_aortic_wall_scaling(frames, centerline, {})
+
+    def test_aorta_is_scaled_to_the_coronary_half_of_the_last_wall(self, capsys):
+        lumen = _ellipse(4.0, 1.0, 1.0)
+        # Only the first half of a wall counts. The last wall lies at 2.3.
+        frames = [
+            _scaling_frame(0, lumen, _ellipse(4.0, 9.0, 9.0), aortic_thickness=1.0),
+            _scaling_frame(1, lumen, _ellipse(4.0, 2.3, 2.3), aortic_thickness=1.0),
+            _scaling_frame(2, lumen),
+        ]
+        results = {"rca_removed_points": _ellipse(4.0, 2.0, 2.0)[:8]}
+        scaling = find_aorta_scaling(frames, self._z_axis(), results)
+        assert scaling == pytest.approx(0.3)
+        assert capsys.readouterr().out == (
+            "\nFinding best aortic radial scaling factor...\nAortic scaling: 0.3 mm\n"
+        )
+
+    def test_aorta_scaling_needs_a_wall(self):
+        lumen = _ellipse(4.0, 1.0, 1.0)
+        results = {"rca_removed_points": _ellipse(4.0, 2.0, 2.0)[:8]}
+        with pytest.raises(ValueError, match="No aortic wall points found"):
+            find_aorta_scaling([_scaling_frame(0, lumen)], self._z_axis(), results)
+        with pytest.raises(ValueError, match="No aortic wall points found"):
+            find_aorta_scaling([], self._z_axis(), results)
+        no_wall = [_scaling_frame(7, lumen, aortic_thickness=1.0)]
+        with pytest.raises(ValueError, match="No Wall extras found for frame 7"):
+            find_aorta_scaling(no_wall, self._z_axis(), results)
+        empty_wall = [_scaling_frame(8, lumen, wall=[], aortic_thickness=1.0)]
+        with pytest.raises(ValueError, match="Empty Wall extras for frame 8"):
+            find_aorta_scaling(empty_wall, self._z_axis(), results)
+
+    def test_aortic_wall_is_scaled_to_the_first_round_lumen(self, capsys):
+        frames = [
+            _scaling_frame(3, _ellipse(2.0, 3.0, 1.0)),
+            _scaling_frame(4, _ellipse(3.0, 1.0, 1.0)),
+            _scaling_frame(5, _ellipse(4.0, 1.0, 1.0)),
+        ]
+        # A quarter around frame 4 is (0, 1, 3). The aortic wall is 0.4 short of it.
+        results = {"aorta_points": [(0.0, 0.6, 3.0), (0.0, -5.0, 3.0)]}
+        scaling = find_aortic_wall_scaling(frames, self._z_axis(), results)
+        assert scaling == pytest.approx(0.4)
+        assert capsys.readouterr().out == (
+            "\nFinding best aortic wall radial scaling factor...\n"
+            "elliptic ratio <1.3 for frame index 4\nAortic wall scaling: 0.4 mm\n"
+        )
+
+    def test_aortic_wall_scaling_needs_a_round_lumen(self):
+        frames = [_scaling_frame(3, _ellipse(2.0, 3.0, 1.0))]
+        results = {"aorta_points": [(0.0, 0.6, 3.0)]}
+        with pytest.raises(ValueError, match="No coronary reference point found"):
+            find_aortic_wall_scaling(frames, self._z_axis(), results)
+        with pytest.raises(ValueError, match="No coronary reference point found"):
+            find_aortic_wall_scaling([], self._z_axis(), results)
 
 
 # ===========================================================================
@@ -4023,6 +4254,41 @@ class TestSyncTreeToMesh:
         mesh = example_labelled["mesh"]
         with pytest.raises(ValueError):
             mm.sync_tree_to_mesh(example_tree, mesh, trimesh.creation.icosphere())
+
+    def test_branch_objects_held_before_see_the_move(
+        self, example_centerlines, example_labelled
+    ):
+        tree = _example_tree(example_centerlines, example_labelled)
+        branch = tree.rca[0]
+        before = np.asarray(branch.contours[2].points_as_tuples())
+        mesh = example_labelled["mesh"]
+        moved = mesh.copy()
+        moved.vertices = mesh.vertices + [0.0, 0.0, 3.0]
+        mm.sync_tree_to_mesh(tree, mesh, moved, k=1)
+        assert tree.rca[0] is branch
+        np.testing.assert_allclose(
+            np.asarray(branch.contours[2].points_as_tuples()),
+            before + [0.0, 0.0, 3.0],
+            atol=1e-9,
+        )
+        # The reference points are computed again, on the moved first contour.
+        first = np.asarray(branch.contours[0].points_as_tuples())
+        for point in branch.ostium:
+            assert np.linalg.norm(first - point, axis=1).min() < 1e-9
+
+    def test_unmoved_mesh_leaves_the_tree(self, example_centerlines, example_labelled):
+        tree = _example_tree(example_centerlines, example_labelled)
+        before = tree.lca[0].contours[3].points_as_tuples()
+        mesh = example_labelled["mesh"]
+        assert mm.sync_tree_to_mesh(tree, mesh, mesh.copy()) is tree
+        assert tree.lca[0].contours[3].points_as_tuples() == before
+
+    def test_needs_a_vertex_to_follow(self, example_tree, example_labelled):
+        mesh = example_labelled["mesh"]
+        moved = mesh.copy()
+        moved.vertices = mesh.vertices + [0.0, 0.0, 3.0]
+        with pytest.raises(ValueError, match="k must be at least 1"):
+            mm.sync_tree_to_mesh(example_tree, mesh, moved, k=0)
 
 
 class TestRingIsOstium:

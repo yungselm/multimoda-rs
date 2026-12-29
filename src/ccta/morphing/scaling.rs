@@ -235,38 +235,41 @@ pub fn centerline_based_diameter_morphing(
 ) -> Vec<Coords3> {
     points
         .par_iter()
-        .map(|point| {
-            let closest_cl_point = find_closest_centerline_point_optimized(centerline, *point);
-            let p = Point3::new(point.0, point.1, point.2);
-            let cl_point = Point3::new(
-                closest_cl_point.contour_point.x,
-                closest_cl_point.contour_point.y,
-                closest_cl_point.contour_point.z,
-            );
-
-            let offset = p - cl_point;
-            let radius = offset.norm();
-            match offset.try_normalize(0.0) {
-                Some(unit) => {
-                    let new_radius =
-                        (radius + radius_adjustment_mm).max(MIN_RADIUS_FRACTION * radius);
-                    let moved = cl_point + unit * new_radius;
-                    (moved.x, moved.y, moved.z)
-                }
-                None => *point,
-            }
-        })
+        .map(|point| morph_point(&centerline.points, *point, radius_adjustment_mm))
         .collect()
 }
 
+/// One point of [`centerline_based_diameter_morphing`], moved away from or towards the nearest
+/// of `axis`, which must not be empty: a whole centerline or the points of one branch.
+pub fn morph_point(axis: &[CenterlinePoint], point: Coords3, radius_adjustment_mm: f64) -> Coords3 {
+    let closest_cl_point = find_closest_centerline_point_optimized(axis, point);
+    let p = Point3::new(point.0, point.1, point.2);
+    let cl_point = Point3::new(
+        closest_cl_point.contour_point.x,
+        closest_cl_point.contour_point.y,
+        closest_cl_point.contour_point.z,
+    );
+
+    let offset = p - cl_point;
+    let radius = offset.norm();
+    match offset.try_normalize(0.0) {
+        Some(unit) => {
+            let new_radius = (radius + radius_adjustment_mm).max(MIN_RADIUS_FRACTION * radius);
+            let moved = cl_point + unit * new_radius;
+            (moved.x, moved.y, moved.z)
+        }
+        None => point,
+    }
+}
+
 fn find_closest_centerline_point_optimized(
-    centerline: &Centerline,
+    axis: &[CenterlinePoint],
     point: Coords3,
 ) -> &CenterlinePoint {
     let mut min_distance_squared = f64::MAX;
-    let mut closest_point = &centerline.points[0];
+    let mut closest_point = &axis[0];
 
-    for centerline_point in &centerline.points {
+    for centerline_point in axis {
         let distance_squared = super::calculate_squared_distance(&point, centerline_point);
         if distance_squared < min_distance_squared {
             min_distance_squared = distance_squared;

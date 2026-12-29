@@ -113,7 +113,7 @@ fn is_ring_key(key: &str) -> bool {
 }
 
 /// Whether `value` is a list of points, going by its first entry like the Python helpers do.
-fn is_point_list(value: &Bound<'_, PyAny>) -> bool {
+pub fn is_point_list(value: &Bound<'_, PyAny>) -> bool {
     let Ok(list) = value.cast::<PyList>() else {
         return false;
     };
