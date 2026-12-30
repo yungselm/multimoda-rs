@@ -37,7 +37,6 @@ Issues = "https://github.com/yungselm/multimoda-rs/issues"
 
 [project.optional-dependencies]
 viz = ["pyglet<2"]
-meshlab = ["pymeshlab>=2023.12"]
 
 [dependency-groups]
 docs = [

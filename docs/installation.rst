@@ -22,10 +22,9 @@ install multimodars without having to compile anything.
 
     python -m pip install multimodars
 
-Optional extras for mesh visualisation or MeshLab integration::
+Optional extra for mesh visualisation::
 
     pip install "multimodars[viz]"
-    pip install "multimodars[meshlab]"
 
 ----------------------
 2. Install from source
@@ -83,10 +82,9 @@ Clone the repo and install with the ``dev`` dependency group, which includes tes
     # Alternatively, use uv (no version constraint):
     # uv sync --group dev
 
-Optional extras::
+Optional extra::
 
     pip install -e ".[viz]"
-    pip install -e ".[meshlab]"
 
 **Running tests:**
 

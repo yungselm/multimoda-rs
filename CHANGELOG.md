@@ -211,6 +211,44 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   `LabeledMesh` with `StitchSettings`, `StitchTree`, `Stitched` and `StitchParts`;
   `stitch_cut_targets`, `stitch_rings` with `Fillet`, `fillet_arc_layers`,
   `ostium_away_direction`, `lumen_surface`).
+- Repairing, closing and remeshing a stitched mesh no longer needs pymeshlab:
+  `fix_and_remesh_stitched_mesh`, `postprocess_stitched_mesh` and `manual_hole_fill`
+  (`multimodars.ccta.postprocessing`) each make one call to the extension. pymeshlab is not
+  imported anywhere any more and the extra `multimodars[meshlab]` is gone; pip only warns
+  when it is still asked for. `manual_hole_fill` gives the same faces and winding as before
+  on all 13 recorded meshes, and the Taubin smoothing of `postprocess_stitched_mesh` is a
+  port of `trimesh.smoothing.filter_taubin`. The repair, the hole closing and the remeshing
+  are new code and not MeshLab's (which is GPL): the remeshing follows the uniform remeshing
+  of the pmp-library (MIT), as the tools of HolOrama-cpp do. Parameters, defaults and the
+  lines printed with `verbose=True` are the same. What differs:
+  - The remeshed mesh is another mesh of the same surface, not the same vertices and faces.
+    On the four stitched example meshes at 0.5 mm: mean edge length 0.997 of the target
+    (MeshLab 1.02), 96 % of the edges between 0.8 and 4/3 of the target (94 %), 4 % more
+    vertices, at most 0.10 to 0.17 mm away from the input (0.11 to 0.19 mm), every result
+    watertight, in 3 to 5 s instead of 17 to 24 s.
+  - Edges that fold by more than 30° are kept as they are, which is what MeshLab did by
+    default. The thin triangles of the stitch seam lie along such edges and stay thin: the
+    smallest angle of the four results is 0.25° to 1.6° (MeshLab 0.97° to 2.0°, the inputs
+    0.97° to 1.6°). No triangle is left without area.
+  - There is no limit on the distance to the input (MeshLab was given half the edge length).
+    The new vertices are put back onto the input surface instead.
+  - Holes are closed with the triangulation that folds least, without new vertices. Holes of
+    more than 1000 edges stay open, as before.
+  - Vertices with the same coordinates are merged before the repair and not after it. Two
+    bodies that touch in a vertex or along an edge come back as two closed bodies. MeshLab
+    gave one body for two boxes sharing an edge, with a volume of 0.35 instead of 128 at
+    0.5 mm.
+  - A mesh without faces, an edge length that is not above 0 and a negative
+    `remesh_iterations` are a `ValueError`. With `remesh_iterations=0` the mesh is only
+    repaired and closed.
+  - `postprocess_stitched_mesh` no longer takes `**kwargs`. They were handed to
+    `fix_and_remesh_stitched_mesh`, which takes no other argument, so an unknown keyword was
+    a `TypeError` before as well.
+  - The notebook job of the CI installs the package without the extra.
+- New in the core: `ccta::postprocessing` with `manual_hole_fill`,
+  `fix_and_remesh_stitched_mesh`, `postprocess_stitched_mesh` and `filter_taubin`, and below
+  it `repair` (`make_manifold`, `fix_normals`, `is_watertight`), `holes` (`hole_loops`,
+  `close_holes`) and `remesh` (`remesh_uniform` with `RemeshSettings`).
 
 ## [0.14.0]
 

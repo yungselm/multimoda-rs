@@ -941,8 +941,7 @@ strips:
 
 The stitched mesh typically contains boundary artefacts and irregular triangulation where
 the two surfaces meet.  :func:`multimodars.fix_and_remesh_stitched_mesh` applies a three-step
-repair and remeshing pipeline (non-manifold repair → hole filling → isotropic remesh) using
-``pymeshlab``:
+repair and remeshing pipeline (non-manifold repair → hole filling → isotropic remesh):
 
 .. code-block:: python
 
@@ -958,8 +957,9 @@ repair and remeshing pipeline (non-manifold repair → hole filling → isotropi
 
 .. note::
 
-    ``fix_and_remesh_stitched_mesh`` requires the optional ``pymeshlab`` dependency.
-    Install it with ``pip install 'multimodars[meshlab]'``.
+    The remeshing keeps edges where the surface bends by more than 30 degrees, so that rims
+    and seams stay where they are.  Thin triangles along such an edge can survive it, but
+    no triangle is left without area.
 
 **Parameter reference:**
 

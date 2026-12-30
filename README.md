@@ -45,11 +45,10 @@
 pip install multimodars
 ```
 
-Optional extras:
+Optional extra:
 
 ```bash
 pip install "multimodars[viz]"      # mesh visualisation (pyglet)
-pip install "multimodars[meshlab]"  # MeshLab integration
 ```
 
 For building from source or the full developer setup (tests, linting, docs), see the [Installation guide](https://multimoda-rs.readthedocs.io/en/latest/installation.html).

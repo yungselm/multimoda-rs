@@ -310,7 +310,7 @@ def stitch(
 
     The result is only hole-filled, not remeshed or smoothed.  For that, run
     :func:`postprocessing.postprocess_stitched_mesh` on the returned mesh as a
-    separate, explicit step (requires pymeshlab).
+    separate, explicit step.
 
     Parameters
     ----------

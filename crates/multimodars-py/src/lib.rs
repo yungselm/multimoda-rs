@@ -42,6 +42,7 @@ fn python_module(_py: Python, m: pyo3::prelude::Bound<'_, PyModule>) -> PyResult
     ccta::centerlines::register(&m)?;
     ccta::labeling::register(&m)?;
     ccta::morphing::register(&m)?;
+    ccta::postprocessing::register(&m)?;
     ccta::discretizing::register(&m)?;
     ccta::regions::register(&m)?;
     ccta::scaling::register(&m)?;

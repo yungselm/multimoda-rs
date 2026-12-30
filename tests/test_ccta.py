@@ -10,8 +10,9 @@ Covers:
                 the label bookkeeping is tested in Rust,
                 src/ccta/labeling/anomalous.rs), label_branches (partition
                 into branches), and how both read and write the results dict
-  - postprocessing: manual_hole_fill, postprocess_stitched_mesh,
-               fill_ring_on_vessel_wall
+  - postprocessing: manual_hole_fill, fix_and_remesh_stitched_mesh (repair,
+               hole closing, remeshing, what it prints and raises),
+               postprocess_stitched_mesh, fill_ring_on_vessel_wall
   - mesh_regions: remove_labeled_points_from_mesh, keep_labeled_points_from_mesh,
                remove_branch (with the branch-id bookkeeping it relies on:
                PyCenterline.branch_ids / remove_branches)
@@ -65,6 +66,7 @@ from multimodars.ccta.mesh_regions import (
 )
 from multimodars.ccta.postprocessing import (
     fill_ring_on_vessel_wall,
+    fix_and_remesh_stitched_mesh,
     manual_hole_fill,
     postprocess_stitched_mesh,
 )
@@ -649,6 +651,178 @@ class TestManualHoleFill:
         result = manual_hole_fill(box)
         assert isinstance(result, trimesh.Trimesh)
 
+    def test_closed_result_faces_outward(self):
+        """An inside-out box without its top comes back closed and facing outward."""
+        box = trimesh.creation.box()
+        holed = trimesh.Trimesh(
+            vertices=box.vertices,
+            faces=box.faces[box.face_normals[:, 2] < 0.9][:, ::-1],
+            process=False,
+        )
+        before = holed.faces.copy()
+        filled = manual_hole_fill(holed)
+        assert filled.is_watertight
+        assert filled.is_winding_consistent
+        assert filled.volume == pytest.approx(1.0)
+        # The vertices of the input come first, then one in the middle of the hole.
+        assert len(filled.vertices) == len(holed.vertices) + 1
+        np.testing.assert_array_equal(filled.vertices[:-1], holed.vertices)
+        np.testing.assert_allclose(filled.vertices[-1], [0.0, 0.0, 0.5])
+        # The input is left as it was.
+        np.testing.assert_array_equal(holed.faces, before)
+
+
+# ===========================================================================
+# postprocessing.fix_and_remesh_stitched_mesh
+# ===========================================================================
+
+
+def _prism_volume(radius=2.0, height=10.0, sections=24):
+    """The volume of `_open_tube` once it is closed: a prism over a regular polygon."""
+    return 0.5 * sections * radius**2 * np.sin(2.0 * np.pi / sections) * height
+
+
+class TestFixAndRemeshStitchedMesh:
+    def test_open_tube_comes_back_closed_with_the_edges_asked_for(self):
+        tube = _open_tube()
+        assert not tube.is_watertight
+        result = fix_and_remesh_stitched_mesh(tube, target_edge_length_mm=0.5)
+        assert isinstance(result, trimesh.Trimesh)
+        assert result.is_watertight
+        assert result.is_winding_consistent
+        assert result.volume == pytest.approx(_prism_volume(), rel=0.01)
+        lengths = result.edges_unique_length
+        assert lengths.mean() == pytest.approx(0.5, rel=0.1)
+        # Nearly all edges lie between 4/5 and 4/3 of the target.
+        assert np.mean((lengths > 0.4) & (lengths < 2.0 / 3.0)) > 0.9
+        assert result.area_faces.min() > 0.0
+
+    def test_same_function_at_the_top_of_the_package(self):
+        assert mm.fix_and_remesh_stitched_mesh is fix_and_remesh_stitched_mesh
+
+    def test_input_is_left_as_it_was_and_the_result_is_repeatable(self):
+        tube = _open_tube()
+        vertices, faces = tube.vertices.copy(), tube.faces.copy()
+        first = fix_and_remesh_stitched_mesh(tube, target_edge_length_mm=0.8)
+        second = fix_and_remesh_stitched_mesh(tube, target_edge_length_mm=0.8)
+        np.testing.assert_array_equal(tube.vertices, vertices)
+        np.testing.assert_array_equal(tube.faces, faces)
+        np.testing.assert_array_equal(first.vertices, second.vertices)
+        np.testing.assert_array_equal(first.faces, second.faces)
+
+    def test_silent_unless_verbose(self, capsys):
+        fix_and_remesh_stitched_mesh(_open_tube(), target_edge_length_mm=0.5)
+        assert capsys.readouterr().out == ""
+
+    def test_verbose_prints_every_step(self, capsys):
+        tube = _open_tube()
+        result = fix_and_remesh_stitched_mesh(
+            tube, target_edge_length_mm=0.5, verbose=True
+        )
+        lines = capsys.readouterr().out.splitlines()
+        n_side = len(tube.faces)
+        # Each of the two rims of 24 edges is closed with 22 faces and no new vertex.
+        assert lines == [
+            f"[input                              ] verts=    504  faces={n_side:>7,}  "
+            "watertight=False",
+            "  non-manifold edges/vertices repaired",
+            "  holes closed",
+            f"[after hole fill                    ] verts=    504  faces={n_side + 44:>7,}  "
+            "watertight=True",
+            "  target edge=0.5000 mm  (4.3519% of bbox diag=11.49 mm)",
+            f"[after remesh                       ] verts={len(result.vertices):>7,}  "
+            f"faces={len(result.faces):>7,}  watertight=True",
+        ]
+
+    def test_default_target_is_the_lower_quartile_of_the_edge_lengths(self, capsys):
+        tube = _open_tube()
+        quartile = float(np.percentile(tube.edges_unique_length, 25))
+        by_default = fix_and_remesh_stitched_mesh(tube, verbose=True)
+        printed = capsys.readouterr().out.splitlines()
+        assert printed[1] == f"  auto target edge length = {quartile:.4f} mm (P25)"
+        assert printed[5].startswith(f"  target edge={quartile:.4f} mm")
+        assert by_default.edges_unique_length.mean() == pytest.approx(quartile, rel=0.1)
+
+    def test_no_iterations_only_repairs_and_closes(self):
+        tube = _open_tube()
+        result = fix_and_remesh_stitched_mesh(
+            tube, target_edge_length_mm=0.5, remesh_iterations=0
+        )
+        assert result.is_watertight
+        # No new vertex: the caps are made of the vertices of the rims.
+        assert len(result.vertices) == len(tube.vertices)
+        assert len(result.faces) == len(tube.faces) + 44
+        assert result.volume == pytest.approx(_prism_volume())
+
+    def test_sharp_edges_are_kept(self):
+        box = trimesh.creation.box(extents=(4.0, 4.0, 4.0)).subdivide().subdivide()
+        result = fix_and_remesh_stitched_mesh(box, target_edge_length_mm=0.5)
+        assert result.is_watertight
+        assert result.volume == pytest.approx(64.0, abs=1e-9)
+        assert result.area == pytest.approx(96.0, abs=1e-9)
+        # The eight corners are still vertices.
+        for corner in trimesh.creation.box(extents=(4.0, 4.0, 4.0)).vertices:
+            assert np.linalg.norm(result.vertices - corner, axis=1).min() < 1e-12
+
+    def test_damaged_mesh_is_repaired(self):
+        """A face twice, a fin on an edge, faces turned over, a hole and loose vertices."""
+        sphere = trimesh.creation.icosphere(subdivisions=2, radius=5.0)
+        faces = sphere.faces.copy()
+        faces[::3] = faces[::3][:, ::-1]
+        hole = (sphere.triangles_center[:, 2] > 4.0).nonzero()[0]
+        keep = np.setdiff1d(np.arange(len(faces)), hole)
+        # The fin: a third, small face on an edge, standing a little out of the surface.
+        a, b, _ = faces[keep[0]]
+        tip = 1.04 * sphere.vertices[[a, b]].mean(axis=0)
+        vertices = np.vstack([sphere.vertices, [tip], [[20.0, 20.0, 20.0]]])
+        faces = np.vstack([faces[keep], faces[keep[5]], [[a, b, len(sphere.vertices)]]])
+        damaged = trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+        assert not damaged.is_watertight and not damaged.is_winding_consistent
+
+        result = fix_and_remesh_stitched_mesh(damaged, target_edge_length_mm=1.0)
+        assert result.is_watertight
+        assert result.is_winding_consistent
+        assert len(result.split(only_watertight=False)) == 1
+        # A sphere with a flat cap where the hole was.
+        assert 0.9 * sphere.volume < result.volume < sphere.volume
+        assert np.linalg.norm(result.vertices, axis=1).max() < 5.0 + 1e-9
+
+    def test_two_bodies_stay_two_and_both_face_outward(self):
+        one = trimesh.creation.icosphere(subdivisions=2, radius=3.0)
+        other = one.copy()
+        other.apply_translation((10.0, 0.0, 0.0))
+        other.invert()
+        both = trimesh.util.concatenate([one, other])
+        result = fix_and_remesh_stitched_mesh(both, target_edge_length_mm=0.8)
+        bodies = result.split()
+        assert len(bodies) == 2
+        for body in bodies:
+            assert body.volume == pytest.approx(one.volume, rel=0.02)
+
+    def test_what_cannot_be_remeshed_raises(self):
+        box = trimesh.creation.box()
+        empty = trimesh.Trimesh(
+            vertices=box.vertices, faces=np.empty((0, 3), int), process=False
+        )
+        with pytest.raises(ValueError, match="no faces"):
+            fix_and_remesh_stitched_mesh(empty)
+        flat = trimesh.Trimesh(
+            vertices=[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+            faces=[[0, 1, 2]],
+            process=False,
+        )
+        with pytest.raises(ValueError, match="after the repair"):
+            fix_and_remesh_stitched_mesh(flat, target_edge_length_mm=0.5)
+        for target in (0.0, -1.0, float("nan")):
+            with pytest.raises(ValueError, match="above 0"):
+                fix_and_remesh_stitched_mesh(box, target_edge_length_mm=target)
+        with pytest.raises(ValueError, match="remesh_iterations"):
+            fix_and_remesh_stitched_mesh(box, remesh_iterations=-1)
+
+    def test_settings_are_keyword_only(self):
+        with pytest.raises(TypeError):
+            fix_and_remesh_stitched_mesh(trimesh.creation.box(), 0.5)
+
 
 # ===========================================================================
 # postprocessing.postprocess_stitched_mesh
@@ -656,11 +830,42 @@ class TestManualHoleFill:
 
 
 class TestPostprocessStitchedMesh:
-    def test_raises_import_error_without_pymeshlab(self, grid_mesh):
-        if importlib.util.find_spec("pymeshlab") is not None:
-            pytest.skip("pymeshlab installed; ImportError path not triggered")
-        with pytest.raises(ImportError, match="pymeshlab"):
-            postprocess_stitched_mesh(grid_mesh)
+    def test_is_the_remeshed_mesh_after_taubin_smoothing(self):
+        tube = _open_tube()
+        remeshed = fix_and_remesh_stitched_mesh(tube, target_edge_length_mm=0.6)
+        smoothed = postprocess_stitched_mesh(tube, target_edge_length_mm=0.6)
+        np.testing.assert_array_equal(smoothed.faces, remeshed.faces)
+        assert not np.allclose(smoothed.vertices, remeshed.vertices)
+        expected = trimesh.smoothing.filter_taubin(remeshed.copy(), lamb=0.5, nu=0.5)
+        np.testing.assert_allclose(smoothed.vertices, expected.vertices, atol=1e-12)
+
+    def test_lamb_and_nu_are_passed_on(self):
+        tube = _open_tube()
+        remeshed = fix_and_remesh_stitched_mesh(tube, target_edge_length_mm=0.6)
+        still = postprocess_stitched_mesh(
+            tube, target_edge_length_mm=0.6, lamb=0.0, nu=0.0
+        )
+        np.testing.assert_array_equal(still.vertices, remeshed.vertices)
+        other = postprocess_stitched_mesh(
+            tube, target_edge_length_mm=0.6, lamb=0.6, nu=0.3
+        )
+        expected = trimesh.smoothing.filter_taubin(remeshed.copy(), lamb=0.6, nu=0.3)
+        np.testing.assert_allclose(other.vertices, expected.vertices, atol=1e-12)
+
+    def test_remesh_settings_are_passed_on(self, capsys):
+        tube = _open_tube()
+        coarse = postprocess_stitched_mesh(
+            tube, target_edge_length_mm=1.0, remesh_iterations=3, verbose=True
+        )
+        assert "  target edge=1.0000 mm" in capsys.readouterr().out
+        same = fix_and_remesh_stitched_mesh(
+            tube, target_edge_length_mm=1.0, remesh_iterations=3
+        )
+        np.testing.assert_array_equal(coarse.faces, same.faces)
+
+    def test_unknown_setting_raises(self):
+        with pytest.raises(TypeError):
+            postprocess_stitched_mesh(_open_tube(), smoothing="taubin")
 
 
 # ===========================================================================

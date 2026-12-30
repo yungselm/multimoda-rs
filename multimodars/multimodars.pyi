@@ -1219,6 +1219,28 @@ def fill_holes_fan(
     vertices: list[tuple[float, float, float]],
     faces: list[list[int]],
 ) -> tuple[list[tuple[float, float, float]], list[list[int]]]: ...
+
+# ---------------------------------------------------------------------------
+# After the stitch: closing holes, repairing, remeshing and smoothing
+# ---------------------------------------------------------------------------
+
+def manual_hole_fill(mesh: trimesh.Trimesh) -> trimesh.Trimesh: ...
+def fix_and_remesh_stitched_mesh(
+    mesh: trimesh.Trimesh,
+    *,
+    target_edge_length_mm: float | None = ...,
+    remesh_iterations: int = ...,
+    verbose: bool = ...,
+) -> trimesh.Trimesh: ...
+def postprocess_stitched_mesh(
+    mesh: trimesh.Trimesh,
+    *,
+    target_edge_length_mm: float | None = ...,
+    remesh_iterations: int = ...,
+    lamb: float = ...,
+    nu: float = ...,
+    verbose: bool = ...,
+) -> trimesh.Trimesh: ...
 def cut_mesh_at_contour(
     vertices: list[tuple[float, float, float]],
     faces: list[list[int]],
