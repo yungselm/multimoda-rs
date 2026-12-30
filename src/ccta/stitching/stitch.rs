@@ -19,6 +19,7 @@ use super::side_branches::{
 };
 use crate::ccta::discretizing::{coord_key, SurfaceMesh};
 use crate::ccta::labeled_mesh::{region, LabeledMesh, Vessel};
+use crate::converters::contour_surface;
 use crate::report::Report;
 use crate::types::native::{
     downsample_contour_points, Centerline, Contour, DiscretizedVesselTree, Geometry,
@@ -792,30 +793,7 @@ pub fn lumen_surface(geometry: &Geometry) -> Result<SurfaceMesh, String> {
     if contours.iter().any(|contour| contour.points.len() != n) {
         return Err("the intravascular frames differ in their number of lumen points".to_string());
     }
-    let vertices: Vec<Point> = contours.iter().flat_map(|c| lumen_points(c)).collect();
-    let mut faces = Vec::with_capacity(2 * n * (contours.len() - 1));
-    for i in 0..contours.len() - 1 {
-        let (base_i, base_j) = (i * n, (i + 1) * n);
-        for j in 0..n {
-            let j1 = (j + 1) % n;
-            // Quad corners: a and b on contour i, c and d on contour i + 1.
-            let (a, b, c, d) = (base_i + j, base_i + j1, base_j + j1, base_j + j);
-            faces.push([a, b, d]);
-            faces.push([b, c, d]);
-        }
-    }
-    // The first ring's centroid lies inside: if the first face looks at it, the whole tube
-    // is wound inward.
-    if let Some(face) = faces.first() {
-        let inside = place(contours[0].centroid.unwrap_or((0.0, 0.0, 0.0)));
-        let centre = face.iter().map(|&v| vertices[v]).sum::<Point>() / 3.0;
-        if face_normal(&vertices, face).dot(&(centre - inside)) < 0.0 {
-            for face in &mut faces {
-                face.reverse();
-            }
-        }
-    }
-    Ok(SurfaceMesh { vertices, faces })
+    contour_surface(&contours)
 }
 
 /// The meshes one after the other in one mesh. No vertices are merged.

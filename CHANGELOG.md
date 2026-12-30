@@ -282,6 +282,59 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   (`read_mesh`, `ReadMeshError`) and `write_geometries` (`export_section_stl`,
   `centerline_to_obj`, `ExportError`); `ccta::labeling::read_ccta_mesh` and
   `provided_ccta_mesh` for the messages of `label_geometry`; `report::python_repr`.
+- The converters of `multimodars/_converters.py` run in Rust: `to_array`,
+  `numpy_to_inputdata`, `numpy_to_geometry`, `array_to_pyinputdata`,
+  `geometry_to_frames_array`, `geometry_to_trimesh` and `structure_to_trimesh`
+  (`numpy_to_centerline` already did). The Python functions keep their signatures and
+  docstrings and only call the extension. `structure_to_trimesh` no longer uses scipy and
+  Qhull: the clusters and their convex hulls are computed by the core. On 100 recorded calls
+  that return no hull (geometries from files and arrays, round trips, every kind of record
+  array, errors) 92 return the same as before, down to the last bit of every centroid, with
+  the same warnings and errors; the other 8 are the differences below. On 43 recorded calls
+  of `structure_to_trimesh` (0 to 46 hulls each) every hull has the same corners in the same
+  order and the same volume within 1e-11 of it. What differs:
+  - The triangles of a hull come sorted, each starting at its lowest corner. A flat side of
+    more than three corners (the end of a structure on its first and last frame) is a fan of
+    triangles; Qhull split such a side differently (5 of the 43 calls).
+  - A point of a structure is a corner of its hull only if it sticks out by more than 1e-10
+    of the size of the cluster. On frames whose points share a plane exactly the corners are
+    those of Qhull (36 of 36 dense test clouds). On frames tilted in space, where points
+    share their plane only up to rounding, Qhull also kept points inside the flat ends as
+    corners (1 to 45 more per hull in 30 of 36 clouds); these are no longer corners. The
+    volume is the same within 1e-11 of it, every hull is watertight.
+  - The meshes `structure_to_trimesh` and `geometry_to_trimesh` return are plain
+    `trimesh.Trimesh` objects of the vertices and faces.
+  - `geometry_to_trimesh` raises a `ValueError` for contours that differ in their number of
+    points (before: a mesh whose faces used the wrong vertices) and for contours without
+    points (before: an `IndexError`). `contour_type` has to be a `PyContourType` or `None`.
+  - `to_array` of a contour without points has the shape `(0, 4)`, before `(0,)`.
+  - `to_array` of a frame and `geometry_to_frames_array` list the extras in the order
+    `eem`, `catheter`, `wall`. Before, the order changed from frame to frame.
+  - `numpy_to_inputdata` and `numpy_to_geometry` take anything `numpy.asarray` reads, e.g.
+    nested lists (before: an `AttributeError`), and `numpy_to_geometry` takes one row
+    `[frame_index, x, y, z]` without the outer dimension like `numpy_to_inputdata` does
+    (before: an `IndexError`).
+  - Rows of a layer that do not hold four numbers are a `ValueError` that names the layer
+    and its shape (`lumen_arr must have rows [frame_index, x, y, z], got shape (5, 3)`),
+    before `not enough values to unpack`. Every layer with rows is checked, also an EEM that
+    has no frame in common with the lumen. An array of more than two dimensions is a
+    `ValueError`.
+  - A frame index that is `NaN` is the same `ValueError` as before, without numpy's
+    `RuntimeWarning` about the cast ahead of it.
+  - `array_to_pyinputdata` reads a structured record array with the fields `measurement_1`
+    and `measurement_2` whatever its length. Before, more than one row failed (`The truth
+    value of an array with more than one element is ambiguous`) and a single row lost a
+    measurement of 0. Its layers are read as numbers, so text that reads as a number is
+    taken as that number.
+  - Where more than one argument is wrong, which of the errors is raised can differ.
+- New in the core: `converters` with `Table` (the rows of a two-dimensional array),
+  `mean` (adds like `numpy.mean`), `input_contours_from_rows`, `layer_from_rows`,
+  `geometry_from_rows`, `reference_points_from_rows`, `structures_from_rows`,
+  `points_to_rows`, `structures_to_rows`, `contour_surface`, `geometry_to_mesh`,
+  `structure_to_meshes` and `ConvertError`; `converters::hull` with `convex_hull` and
+  `clusters`. `ccta::stitching::stitch::lumen_surface` builds its tube with
+  `contour_surface` and returns an error for frames without lumen points, where it returned
+  a mesh without faces.
 
 ## [0.14.0]
 

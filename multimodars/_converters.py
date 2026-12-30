@@ -1,24 +1,22 @@
 from __future__ import annotations
 
-import warnings
-from collections.abc import Iterable
-from typing import cast
-
 import numpy as np
 import trimesh
 
 from .multimodars import (
     PyCenterline,
-    PyContour,
-    PyContourPoint,
     PyContourType,
-    PyFrame,
     PyGeometry,
     PyInputData,
-    PyRecord,
-    PyStructure,
 )
+from .multimodars import array_to_pyinputdata as _array_to_pyinputdata
+from .multimodars import geometry_to_frames_array as _geometry_to_frames_array
+from .multimodars import geometry_to_trimesh as _geometry_to_trimesh
 from .multimodars import numpy_to_centerline as _numpy_to_centerline
+from .multimodars import numpy_to_geometry as _numpy_to_geometry
+from .multimodars import numpy_to_inputdata as _numpy_to_inputdata
+from .multimodars import structure_to_trimesh as _structure_to_trimesh
+from .multimodars import to_array as _to_array
 
 
 def to_array(generic) -> np.ndarray | dict | tuple[dict, dict]:
@@ -59,211 +57,7 @@ def to_array(generic) -> np.ndarray | dict | tuple[dict, dict]:
     TypeError
         If the input type is not one of the supported multimodars types.
     """
-    from . import (
-        PyCenterline,
-        PyContour,
-        PyFrame,
-        PyGeometry,
-        PyGeometryPair,
-        PyInputData,
-    )
-
-    if isinstance(generic, PyContour):
-        pts = [(p.frame_index, p.x, p.y, p.z) for p in generic.points]
-        return np.array(pts, dtype=float)
-
-    if isinstance(generic, PyCenterline):
-        pts = [
-            (
-                p.contour_point.frame_index,
-                p.contour_point.x,
-                p.contour_point.y,
-                p.contour_point.z,
-            )
-            for p in generic.points
-        ]
-        return np.array(pts, dtype=float)
-
-    if isinstance(generic, PyFrame):
-        return _frame_to_numpy(generic)
-
-    if isinstance(generic, PyGeometry):
-        return _geometry_to_numpy(generic)
-
-    if isinstance(generic, PyGeometryPair):
-        geom_a_dict = _geometry_to_numpy(generic.geom_a)
-        geom_b_dict = _geometry_to_numpy(generic.geom_b)
-        return geom_a_dict, geom_b_dict
-
-    if isinstance(generic, PyInputData):
-        return _input_data_to_numpy(generic)
-
-    raise TypeError(f"Unsupported type for to_array: {type(generic)}")
-
-
-def _frame_to_numpy(frame) -> dict[str, np.ndarray]:
-    """Convert PyFrame to dictionary of numpy arrays."""
-    result = {}
-
-    # Add lumen
-    lumen_pts = [(p.frame_index, p.x, p.y, p.z) for p in frame.lumen.points]
-    result["lumen"] = (
-        np.array(lumen_pts, dtype=float) if lumen_pts else np.zeros((0, 4), dtype=float)
-    )
-
-    # Add extras
-    for contour_type, contour in frame.extras.items():
-        pts = [(p.frame_index, p.x, p.y, p.z) for p in contour.points]
-        result[contour_type.lower()] = (
-            np.array(pts, dtype=float) if pts else np.zeros((0, 4), dtype=float)
-        )
-
-    # Add reference point
-    if frame.reference_point:
-        ref = frame.reference_point
-        result["reference"] = np.array(
-            [[ref.frame_index, ref.x, ref.y, ref.z]], dtype=float
-        )
-    else:
-        result["reference"] = np.zeros((0, 4), dtype=float)
-
-    result["structures"] = _structures_to_numpy(frame.structures)  # type: ignore[assignment]
-
-    return result
-
-
-def _structures_to_numpy(structures: Iterable) -> dict[str, np.ndarray]:
-    """Map kind to ``[frame, x, y, z, contour, closed]`` rows, ``contour`` counted per frame."""
-    out: dict[str, list[tuple[float, ...]]] = {}
-    per_frame: dict[int, int] = {}
-    for s in structures:
-        if not s.points:
-            continue
-        frame = s.points[0].frame_index
-        contour = per_frame.get(frame, 0)
-        per_frame[frame] = contour + 1
-        out.setdefault(s.kind, []).extend(
-            (p.frame_index, p.x, p.y, p.z, contour, float(s.closed)) for p in s.points
-        )
-    return {k: np.array(v, dtype=float).reshape(-1, 6) for k, v in out.items()}
-
-
-def _merge_structure_arrays(
-    target: dict[str, np.ndarray], other: dict[str, np.ndarray]
-) -> None:
-    for key, arr in other.items():
-        target[key] = np.vstack([target[key], arr]) if key in target else arr
-
-
-def _geometry_to_numpy(geom) -> dict[str, np.ndarray]:
-    """Convert PyGeometry to dictionary of numpy arrays."""
-    result = {
-        "lumen": np.zeros((0, 4), dtype=float),
-        "eem": np.zeros((0, 4), dtype=float),
-        "catheter": np.zeros((0, 4), dtype=float),
-        "wall": np.zeros((0, 4), dtype=float),
-        "reference": np.zeros((0, 4), dtype=float),
-    }
-    structures: dict[str, np.ndarray] = {}
-
-    # Collect all points from all frames
-    for frame in geom.frames:
-        frame_data = _frame_to_numpy(frame)
-        _merge_structure_arrays(structures, frame_data.pop("structures"))  # type: ignore[arg-type]
-        for key, current in result.items():
-            if key in frame_data and len(frame_data[key]) > 0:
-                if len(current) == 0:
-                    result[key] = frame_data[key]
-                else:
-                    result[key] = cast(
-                        np.ndarray, np.vstack([current, frame_data[key]])
-                    )
-
-    result["structures"] = structures  # type: ignore[assignment]
-    return result
-
-
-def _input_data_to_numpy(input_data) -> dict[str, np.ndarray | list[str] | bool]:
-    """Convert PyInputData to dictionary of numpy arrays and metadata."""
-    result = {
-        "lumen": np.zeros((0, 4), dtype=float),
-        "eem": np.zeros((0, 4), dtype=float),
-        "reference": np.zeros((0, 4), dtype=float),
-        "diastole": input_data.diastole,
-        "label": input_data.label,
-    }
-
-    # Process lumen (required)
-    if input_data.lumen:
-        lumen_pts = []
-        for contour in input_data.lumen:
-            lumen_pts.extend([(p.frame_index, p.x, p.y, p.z) for p in contour.points])
-        if lumen_pts:
-            result["lumen"] = np.array(lumen_pts, dtype=float)
-
-    # Process optional contour types
-    for contour_type in ["eem"]:
-        contours = getattr(input_data, contour_type)
-        if contours:
-            pts = []
-            for contour in contours:
-                pts.extend([(p.frame_index, p.x, p.y, p.z) for p in contour.points])
-            if pts:
-                result[contour_type] = np.array(pts, dtype=float)
-
-    refs = [(p.frame_index, p.x, p.y, p.z) for p in input_data.reference_points]
-    if refs:
-        result["reference"] = np.array(refs, dtype=float)
-
-    # Process records if available
-    if input_data.record:
-        record_data = []
-        for record in input_data.record:
-            row = [record.frame, record.phase]
-            row.append(
-                record.measurement_1 if record.measurement_1 is not None else np.nan
-            )
-            row.append(
-                record.measurement_2 if record.measurement_2 is not None else np.nan
-            )
-            record_data.append(row)
-        result["records"] = np.array(record_data, dtype=object)
-
-    result["structures"] = _structures_to_numpy(input_data.structures)  # type: ignore[assignment]
-
-    return result
-
-
-def _reference_points_from_array(arr) -> list[PyContourPoint]:
-    """Reference points from ``(4,)``, ``(N, 4)`` or ``(N, 5)`` rows ``[frame, x, y, z(, auto)]``.
-
-    The optional fifth column (HolOrama's auto flag) is ignored. Two rows on one
-    frame raise ``ValueError``.
-    """
-    if arr is None:
-        return []
-    arr = np.asarray(arr, dtype=float)
-    if arr.size == 0:
-        return []
-    arr = np.atleast_2d(arr)
-    if arr.shape[1] < 4:
-        raise ValueError(
-            f"reference rows must be [frame_index, x, y, z], got shape {arr.shape}"
-        )
-    frames = arr[:, 0].astype(int)
-    if len(set(frames)) != len(frames):
-        raise ValueError("at most one reference point per frame")
-    return [
-        PyContourPoint(
-            frame_index=int(fr),
-            point_index=0,
-            x=float(x),
-            y=float(y),
-            z=float(z),
-            aortic=False,
-        )
-        for fr, x, y, z in arr[:, :4]
-    ]
+    return _to_array(generic)
 
 
 def numpy_to_inputdata(
@@ -325,195 +119,16 @@ def numpy_to_inputdata(
     ValueError
         If ``lumen_arr`` is empty.
     """
-
-    def _to_numeric_array(arr: np.ndarray | None, name: str) -> np.ndarray:
-        if arr is None:
-            return np.zeros((0, 4), dtype=float)
-        # Handle structured arrays with named fields
-        if arr.ndim == 1 and arr.dtype.names:
-            try:
-                arr = np.vstack([arr[n] for n in arr.dtype.names]).T
-            except (ValueError, TypeError) as e:
-                raise ValueError(
-                    f"Could not convert structured array for {name}"
-                ) from e
-        arr = np.asarray(arr, dtype=float)
-        if arr.ndim == 1:
-            # Single row -> make it 2D
-            arr = arr.reshape(1, -1)
-        return arr
-
-    def build_contour_from_array(arr: np.ndarray, frame_id: int, contour_type: str):
-        """Return PyContour for given frame_id or None if not present."""
-        if arr.size == 0:
-            return None
-        mask = arr[:, 0].astype(int) == int(frame_id)
-        pts_arr = arr[mask]
-        if pts_arr.shape[0] == 0:
-            return None
-
-        pts = [
-            PyContourPoint(
-                frame_index=int(fr),
-                point_index=i,
-                x=float(x),
-                y=float(y),
-                z=float(z),
-                aortic=False,
-            )
-            for i, (fr, x, y, z) in enumerate(pts_arr)
-        ]
-
-        centroid = (
-            float(np.mean(pts_arr[:, 1])),
-            float(np.mean(pts_arr[:, 2])),
-            float(np.mean(pts_arr[:, 3])),
-        )
-
-        return PyContour(
-            id=int(frame_id),
-            original_frame=int(frame_id),
-            points=pts,
-            centroid=centroid,
-            aortic_thickness=None,
-            pulmonary_thickness=None,
-            kind=contour_type,
-        )
-
-    def _records_from_array(arr: np.ndarray | None):
-        if arr is None:
-            return None
-        # If structured with fields, try to coerce to (N,4) or (N,3)
-        if arr.ndim == 1 and arr.dtype.names:
-            # Try to create a 2D array with numeric fields where appropriate
-            try:
-                arr = np.vstack([arr[n] for n in arr.dtype.names]).T
-            except (ValueError, TypeError):
-                # fallback to treating each element as a row-like object
-                arr = np.asarray(arr)
-        arr = np.asarray(arr)
-        if arr.size == 0:
-            return None
-        # If 1D single-row, reshape
-        if arr.ndim == 1:
-            arr = arr.reshape(1, -1)
-
-        recs = []
-        for row in arr:
-            # Attempt to extract fields robustly:
-            # Expecting [frame, phase, measurement_1, measurement_2] or at least [frame, phase]
-            frame = int(row[0])
-            phase_val = row[1] if row.shape[0] > 1 else ""
-            # Normalize phase to string
-            if isinstance(phase_val, (bytes, bytearray)):
-                try:
-                    phase = phase_val.decode("utf-8")
-                except UnicodeDecodeError:
-                    phase = str(phase_val)
-            else:
-                # numeric -> map 0 -> "D", 1 -> "S", otherwise string-ify
-                if np.issubdtype(type(phase_val), np.number):
-                    phase = "D" if int(phase_val) == 0 else "S"
-                else:
-                    phase = str(phase_val)
-
-            def _to_optional_float(v):
-                try:
-                    fv = float(v)
-                    if np.isnan(fv):
-                        return None
-                    return fv
-                except (TypeError, ValueError):
-                    return None
-
-            m1 = _to_optional_float(row[2]) if row.shape[0] > 2 else None
-            m2 = _to_optional_float(row[3]) if row.shape[0] > 3 else None
-
-            recs.append(
-                PyRecord(frame=frame, phase=phase, measurement_1=m1, measurement_2=m2)
-            )
-
-        return recs if len(recs) > 0 else None
-
-    # Convert arrays
-    lumen_arr = _to_numeric_array(lumen_arr, "lumen_arr")
-    eem_arr = _to_numeric_array(eem_arr, "eem_arr")
-
-    refs = _reference_points_from_array(reference_points)
-
-    # Build lists of contours
-    if lumen_arr.size == 0:
-        raise ValueError("lumen_arr cannot be empty")
-
-    all_lumen_frames = sorted(set(lumen_arr[:, 0].astype(int)))
-
-    lumen_list = []
-    eem_list = []
-
-    for frame_id in all_lumen_frames:
-        lumen_contour = build_contour_from_array(lumen_arr, frame_id, "Lumen")
-        if lumen_contour is None:
-            # If no lumen for this frame, skip (shouldn't usually happen since frames come from lumen)
-            continue
-        lumen_list.append(lumen_contour)
-
-        eem_contour = build_contour_from_array(eem_arr, frame_id, "Eem")
-        if eem_contour is not None:
-            eem_list.append(eem_contour)
-
-    # Convert records (if any)
-    record_list = _records_from_array(record)
-
-    # Convert empty lists to None for optional fields like eem/record
-    eem_final = eem_list if len(eem_list) > 0 else None
-
-    return PyInputData(
-        lumen=lumen_list,
-        eem=eem_final,
-        record=record_list,
-        reference_points=refs,
-        diastole=bool(diastole),
-        label=label or "",
-        structures=_structures_from_arrays(structures),
-        master_reference=master_reference,
+    return _numpy_to_inputdata(
+        lumen_arr,
+        reference_points,
+        diastole,
+        record,
+        eem_arr,
+        label,
+        structures,
+        master_reference,
     )
-
-
-def _structures_from_arrays(
-    structures: dict[str, np.ndarray] | None,
-) -> list[PyStructure]:
-    """``PyStructure`` per ``(kind, frame, contour)`` from ``[frame, x, y, z(, contour, closed)]`` rows."""
-    out: list[PyStructure] = []
-    for kind, arr in (structures or {}).items():
-        if not isinstance(kind, str):
-            raise TypeError(f"structures keys must be kind names, got {kind!r}")
-        arr = np.asarray(arr, dtype=float)
-        if arr.size == 0:
-            continue
-        arr = np.atleast_2d(arr)
-        if arr.shape[1] not in (4, 6):
-            raise ValueError(
-                f"structures[{kind!r}] must have rows [frame, x, y, z] or "
-                f"[frame, x, y, z, contour, closed], got shape {arr.shape}"
-            )
-        if arr.shape[1] == 4:
-            arr = np.hstack([arr, np.zeros((len(arr), 1)), np.ones((len(arr), 1))])
-        groups: dict[tuple[int, int], tuple[bool, list[PyContourPoint]]] = {}
-        for fr, x, y, z, contour, closed in arr:
-            key = (int(fr), int(contour))
-            points = groups.setdefault(key, (bool(closed), []))[1]
-            points.append(
-                PyContourPoint(
-                    frame_index=key[0],
-                    point_index=len(points),
-                    x=float(x),
-                    y=float(y),
-                    z=float(z),
-                    aortic=False,
-                )
-            )
-        out.extend(PyStructure(kind, pts, closed) for closed, pts in groups.values())
-    return out
 
 
 def numpy_to_geometry(
@@ -568,127 +183,16 @@ def numpy_to_geometry(
     ValueError
         If ``lumen_arr`` is empty.
     """
-
-    def _to_numeric_array(arr: np.ndarray | None, layer_name: str) -> np.ndarray:
-        if arr is None:
-            return np.zeros((0, 4), dtype=float)
-        # Handle structured arrays
-        if arr.ndim == 1 and arr.dtype.names:
-            try:
-                arr = np.vstack([arr[name] for name in arr.dtype.names]).T
-            except (ValueError, TypeError) as e:
-                raise ValueError(
-                    f"Could not convert structured array for {layer_name}"
-                ) from e
-        arr = np.asarray(arr, dtype=float)
-        return arr
-
-    def build_contour_from_array(
-        arr: np.ndarray, frame_id: int, contour_type: str
-    ) -> PyContour | None:
-        """Build a PyContour from array points for a specific frame."""
-        if arr.size == 0:
-            return None
-
-        mask = arr[:, 0].astype(int) == frame_id
-        pts_arr = arr[mask]
-
-        if len(pts_arr) == 0:
-            return None
-
-        pts = [
-            PyContourPoint(
-                frame_index=int(fr),
-                point_index=i,
-                x=float(x),
-                y=float(y),
-                z=float(z),
-                aortic=False,
-            )
-            for i, (fr, x, y, z) in enumerate(pts_arr)
-        ]
-
-        # Compute centroid
-        centroid = (
-            np.mean(pts_arr[:, 1]),
-            np.mean(pts_arr[:, 2]),
-            np.mean(pts_arr[:, 3]),
-        )
-
-        return PyContour(
-            id=frame_id,
-            original_frame=frame_id,
-            points=pts,
-            centroid=centroid,
-            aortic_thickness=None,
-            pulmonary_thickness=None,
-            kind=contour_type,
-        )
-
-    # Convert arrays to numeric format
-    lumen_arr = _to_numeric_array(lumen_arr, "lumen_arr")
-    eem_arr = _to_numeric_array(eem_arr, "eem_arr")
-    catheter_arr = _to_numeric_array(catheter_arr, "catheter_arr")
-    wall_arr = _to_numeric_array(wall_arr, "wall_arr")
-
-    if lumen_arr.size == 0:
-        raise ValueError("lumen_arr cannot be empty")
-
-    frame_references = {
-        p.frame_index: p for p in _reference_points_from_array(reference_arr)
-    }
-
-    # Get all unique frame indices from all arrays
-    all_frames: set[int] = set()
-    for arr in [lumen_arr, eem_arr, catheter_arr, wall_arr]:
-        if arr.size > 0:
-            all_frames.update(arr[:, 0].astype(int))
-
-    frame_structures: dict[int, list[PyStructure]] = {}
-    for st in _structures_from_arrays(structures):
-        frame_structures.setdefault(st.points[0].frame_index, []).append(st)
-
-    frames = []
-    for frame_id in sorted(all_frames):
-        # Build lumen contour (required)
-        lumen_contour = build_contour_from_array(lumen_arr, frame_id, "Lumen")
-        if not lumen_contour:
-            continue
-
-        # Build extras
-        extras = {}
-        eem_contour = build_contour_from_array(eem_arr, frame_id, "Eem")
-        if eem_contour:
-            extras["Eem"] = eem_contour
-
-        catheter_contour = build_contour_from_array(catheter_arr, frame_id, "Catheter")
-        if catheter_contour:
-            extras["Catheter"] = catheter_contour
-
-        wall_contour = build_contour_from_array(wall_arr, frame_id, "Wall")
-        if wall_contour:
-            extras["Wall"] = wall_contour
-
-        frame = PyFrame(
-            id=frame_id,
-            centroid=lumen_contour.centroid,
-            lumen=lumen_contour,
-            extras=extras,
-            reference_point=frame_references.pop(frame_id, None),
-            structures=frame_structures.pop(frame_id, []),
-        )
-        frames.append(frame)
-
-    if frame_structures:
-        n = sum(len(v) for v in frame_structures.values())
-        warnings.warn(f"dropped {n} structure(s) whose frame has no lumen rows")
-    if frame_references:
-        warnings.warn(
-            f"dropped reference point(s) on frame(s) {sorted(frame_references)} "
-            "without lumen rows"
-        )
-
-    return PyGeometry(frames=frames, label=label, master_reference=master_reference)
+    return _numpy_to_geometry(
+        lumen_arr,
+        eem_arr,
+        catheter_arr,
+        wall_arr,
+        reference_arr,
+        label,
+        structures,
+        master_reference,
+    )
 
 
 def numpy_to_centerline(
@@ -773,200 +277,9 @@ def array_to_pyinputdata(
     ValueError
         If a layer array has an incompatible shape or unsupported format.
     """
-
-    def _to_numeric_array(arr, layer_name: str):
-        if arr is None:
-            return np.zeros((0, 4), dtype=float)
-        if isinstance(arr, (list, tuple)):
-            arr = np.asarray(arr, dtype=object)
-        if isinstance(arr, np.ndarray) and arr.dtype.names:
-            try:
-                arr = np.vstack([arr[name] for name in arr.dtype.names]).T
-            except (ValueError, TypeError) as e:
-                raise ValueError(
-                    f"Could not convert structured array for {layer_name}: {e}"
-                ) from e
-        arr = np.asarray(arr)
-        if arr.size == 0:
-            return np.zeros((0, 4), dtype=float)
-        if arr.ndim == 1:
-            if arr.shape[0] == 4:
-                arr = arr[np.newaxis, :]
-            else:
-                raise ValueError(
-                    f"{layer_name} 1D array must have length 4, got {arr.shape}"
-                )
-        return arr.astype(object)
-
-    def build_layer_from_array(arr, layer_name: str, kind: str):
-        """Return list[PyContour] from a numeric array (frame,x,y,z) grouped by frame."""
-        arr = _to_numeric_array(arr, layer_name)
-        if arr.size == 0:
-            return []
-
-        if arr.ndim != 2 or arr.shape[1] < 4:
-            raise ValueError(f"{layer_name} must be (N,4)-like, got shape {arr.shape}")
-
-        frames = np.unique(arr[:, 0].astype(int))
-        contours = []
-        for frame in frames:
-            mask = arr[:, 0].astype(int) == frame
-            pts_arr = arr[mask]
-            pts = []
-            for i, row in enumerate(pts_arr):
-                fr = int(row[0])
-                x = float(row[1])
-                y = float(row[2])
-                z = float(row[3])
-                pts.append(
-                    PyContourPoint(
-                        frame_index=fr, point_index=i, x=x, y=y, z=z, aortic=False
-                    )
-                )
-
-            # Compute centroid
-            if len(pts_arr) > 0:
-                centroid = (
-                    np.mean(pts_arr[:, 1]),
-                    np.mean(pts_arr[:, 2]),
-                    np.mean(pts_arr[:, 3]),
-                )
-            else:
-                centroid = (0.0, 0.0, 0.0)
-
-            contour = PyContour(
-                id=frame,
-                original_frame=frame,
-                points=pts,
-                centroid=centroid,
-                aortic_thickness=None,
-                pulmonary_thickness=None,
-                kind=kind,
-            )
-            contours.append(contour)
-        return contours
-
-    def ensure_contours(maybe, kind: str):
-        """Accept a list of PyContour already, or numpy arrays, or None."""
-        if maybe is None:
-            return []
-        if (
-            isinstance(maybe, list)
-            and maybe
-            and hasattr(maybe[0], "points")
-            and hasattr(maybe[0], "id")
-        ):
-            return maybe
-        return build_layer_from_array(maybe, "layer", kind)
-
-    lumen_contours = ensure_contours(lumen, "Lumen")
-    eem_contours = ensure_contours(eem, "Eem")
-
-    def parse_records(recs):
-        if recs is None:
-            return None
-        if (
-            isinstance(recs, (list, tuple))
-            and recs
-            and hasattr(recs[0], "frame")
-            and hasattr(recs[0], "phase")
-        ):
-            return list(recs)
-        if isinstance(recs, np.ndarray):
-            if recs.dtype.names:
-                names = recs.dtype.names
-
-                def get_field(name, default=None):
-                    for cand in [name, name.lower(), name.upper()]:
-                        if cand in names:
-                            return recs[cand]
-                    return None
-
-                frames = get_field("frame")
-                phases = get_field("phase")
-                m1 = get_field("measurement_1") or get_field("m1")
-                m2 = get_field("measurement_2") or get_field("m2")
-                if frames is None or phases is None:
-                    raise ValueError(
-                        "Structured records must contain 'frame' and 'phase'"
-                    )
-                out = []
-                for fr, ph, mm1, mm2 in zip(
-                    frames,
-                    phases,
-                    m1 if m1 is not None else [None] * len(frames),
-                    m2 if m2 is not None else [None] * len(frames),
-                ):
-                    out.append(
-                        PyRecord(
-                            int(fr),
-                            str(ph),
-                            None if mm1 is None else float(mm1),
-                            None if mm2 is None else float(mm2),
-                        )
-                    )
-                return out
-            else:
-                arr = np.asarray(recs)
-                if arr.ndim == 1:
-                    arr = arr[np.newaxis, :]
-                out = []
-                for row in arr:
-                    fr = int(row[0])
-                    ph = str(row[1])
-                    m1 = (
-                        None
-                        if (
-                            len(row) < 3
-                            or row[2] is None
-                            or (isinstance(row[2], float) and np.isnan(row[2]))
-                        )
-                        else float(row[2])
-                    )
-                    m2 = (
-                        None
-                        if (
-                            len(row) < 4
-                            or row[3] is None
-                            or (isinstance(row[3], float) and np.isnan(row[3]))
-                        )
-                        else float(row[3])
-                    )
-                    out.append(PyRecord(fr, ph, m1, m2))
-                return out
-
-        if isinstance(recs, (list, tuple)):
-            out = []
-            for item in recs:
-                if hasattr(item, "frame") and hasattr(item, "phase"):
-                    out.append(item)
-                else:
-                    fr = int(item[0])
-                    ph = str(item[1])
-                    m1 = None if len(item) < 3 or item[2] is None else float(item[2])
-                    m2 = None if len(item) < 4 or item[3] is None else float(item[3])
-                    out.append(PyRecord(fr, ph, m1, m2))
-            return out
-        raise ValueError("Unsupported records format")
-
-    parsed_records = parse_records(records)
-
-    refs = _reference_points_from_array(reference)
-
-    def none_if_empty(lst):
-        return None if not lst else lst
-
-    pyinput = PyInputData(
-        lumen=lumen_contours,
-        eem=none_if_empty(eem_contours),
-        record=parsed_records,
-        reference_points=refs,
-        diastole=bool(diastole),
-        label=str(label),
-        structures=_structures_from_arrays(structures),
+    return _array_to_pyinputdata(
+        lumen, eem, records, reference, diastole, label, structures
     )
-
-    return pyinput
 
 
 def geometry_to_frames_array(geometry: PyGeometry) -> dict[str, dict[str, np.ndarray]]:
@@ -986,38 +299,7 @@ def geometry_to_frames_array(geometry: PyGeometry) -> dict[str, dict[str, np.nda
         ``"catheter"``, ``"wall"``, and ``"reference"``, each containing a
         ``(N, 4)`` array ``[frame_index, x, y, z]``.
     """
-    result = {}
-
-    for frame in geometry.frames:
-        frame_data = {}
-
-        # Add lumen
-        lumen_pts = [(p.frame_index, p.x, p.y, p.z) for p in frame.lumen.points]
-        frame_data["lumen"] = (
-            np.array(lumen_pts, dtype=float)
-            if lumen_pts
-            else np.zeros((0, 4), dtype=float)
-        )
-
-        # Add extras
-        for contour_type, contour in frame.extras.items():
-            pts = [(p.frame_index, p.x, p.y, p.z) for p in contour.points]
-            frame_data[contour_type.lower()] = (
-                np.array(pts, dtype=float) if pts else np.zeros((0, 4), dtype=float)
-            )
-
-        # Add reference point
-        if frame.reference_point:
-            ref = frame.reference_point
-            frame_data["reference"] = np.array(
-                [[ref.frame_index, ref.x, ref.y, ref.z]], dtype=float
-            )
-        else:
-            frame_data["reference"] = np.zeros((0, 4), dtype=float)
-
-        result[str(frame.id)] = frame_data
-
-    return result
+    return _geometry_to_frames_array(geometry)
 
 
 def geometry_to_trimesh(
@@ -1038,59 +320,14 @@ def geometry_to_trimesh(
     trimesh.Trimesh
         Closed tube mesh with one quad-strip per adjacent contour pair.
         Each quad is split into two triangles.
+
+    Raises
+    ------
+    ValueError
+        If fewer than two frames have a contour of the type, or the contours
+        differ in their number of points.
     """
-    if contour_type is None:
-        contour_type = PyContourType.Lumen
-
-    if contour_type == PyContourType.Lumen:
-        contours = geometry.get_lumen_contours()
-    else:
-        contours = geometry.get_contours_by_type(contour_type.name)
-
-    if len(contours) < 2:
-        raise ValueError("Need at least two contours to build a mesh.")
-
-    n = len(contours[0].points)  # points per contour (same for all)
-
-    # --- vertices -----------------------------------------------------------
-    vertices = np.array(
-        [pt for c in contours for pt in c.points_as_tuples()],
-        dtype=np.float64,
-    )  # shape: (n_contours * n, 3)
-
-    # --- faces --------------------------------------------------------------
-    faces = []
-    n_contours = len(contours)
-    for i in range(n_contours - 1):
-        base_i = i * n
-        base_j = (i + 1) * n
-        for j in range(n):
-            j1 = (j + 1) % n
-            # quad corners: a-b (contour i), c-d (contour i+1)
-            a = base_i + j
-            b = base_i + j1
-            c = base_j + j1
-            d = base_j + j
-            faces.append([a, b, d])
-            faces.append([b, c, d])
-
-    mesh = trimesh.Trimesh(
-        vertices=vertices,
-        faces=np.array(faces, dtype=np.int64),
-        process=False,
-    )
-
-    # Ensure normals point away from the vessel lumen (outward).
-    # Use the first ring's centroid as the "inside" reference and the first
-    # face's centre as the sample point — if the face normal points toward the
-    # centroid the whole mesh is wound inward and all faces are flipped.
-    first_centroid = np.array(contours[0].centroid, dtype=np.float64)
-    first_face_center = mesh.triangles_center[0]
-    first_normal = mesh.face_normals[0]
-    if np.dot(first_normal, first_face_center - first_centroid) < 0:
-        mesh.faces = mesh.faces[:, ::-1]
-
-    return mesh
+    return _geometry_to_trimesh(geometry, contour_type)
 
 
 def structure_to_trimesh(
@@ -1119,52 +356,14 @@ def structure_to_trimesh(
     Returns
     -------
     list of trimesh.Trimesh
-        One closed mesh per cluster. Clusters with fewer than four points or
-        lying in one plane are skipped.
+        One closed mesh per cluster, in the order of the first point of each
+        cluster. Its vertices are the points that are corners of the hull, in
+        the order of the points; points inside a flat side are no corners.
+        Clusters with fewer than four points or lying in one plane are skipped.
 
     Raises
     ------
     ValueError
         If ``kind`` is ``"sidebranch"``, side branches are not meshed.
     """
-    from scipy.sparse import coo_matrix
-    from scipy.sparse.csgraph import connected_components
-    from scipy.spatial import QhullError, cKDTree
-
-    kind = PyStructure(kind).kind
-    if kind == "sidebranch":
-        raise ValueError("side branches are not meshed as closed structures")
-
-    pts = np.array(
-        [
-            (p.x, p.y, p.z)
-            for frame in geometry.frames
-            for st in frame.structures
-            if st.kind == kind
-            for p in st.points
-        ],
-        dtype=float,
-    ).reshape(-1, 3)
-    if len(pts) < 4:
-        return []
-
-    pairs = cKDTree(pts).query_pairs(link_distance, output_type="ndarray")
-    graph = coo_matrix(
-        (np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(len(pts), len(pts))
-    )
-    n_clusters, labels = connected_components(graph, directed=False)
-
-    meshes = []
-    for c in range(n_clusters):
-        cluster = pts[labels == c]
-        if len(cluster) < 4:
-            continue
-        if np.linalg.svd(cluster - cluster.mean(axis=0), compute_uv=False)[-1] < 1e-9:
-            continue  # flat cluster, no volume
-        try:
-            hull = trimesh.convex.convex_hull(cluster)
-        except (QhullError, ValueError):
-            continue  # flat cluster
-        if hull.volume > 0:
-            meshes.append(hull)
-    return meshes
+    return _structure_to_trimesh(geometry, kind, link_distance)

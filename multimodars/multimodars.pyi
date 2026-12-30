@@ -975,6 +975,52 @@ def numpy_to_centerline(
     arr: np.ndarray | list[list[float]], aortic: bool = ...
 ) -> PyCenterline: ...
 
+# ---------------------------------------------------------------------------
+# Converters
+# ---------------------------------------------------------------------------
+
+# The computation behind the functions of the same name in
+# multimodars._converters.
+def to_array(generic: object) -> np.ndarray | dict | tuple[dict, dict]: ...
+def numpy_to_inputdata(
+    lumen_arr: np.ndarray | None,
+    reference_points: np.ndarray | None,
+    diastole: object,
+    record: np.ndarray | None = ...,
+    eem_arr: np.ndarray | None = ...,
+    label: str | None = ...,
+    structures: Mapping[str, np.ndarray] | None = ...,
+    master_reference: int | None = ...,
+) -> PyInputData: ...
+def numpy_to_geometry(
+    lumen_arr: np.ndarray | None,
+    eem_arr: np.ndarray | None = ...,
+    catheter_arr: np.ndarray | None = ...,
+    wall_arr: np.ndarray | None = ...,
+    reference_arr: np.ndarray | None = ...,
+    label: str = ...,
+    structures: Mapping[str, np.ndarray] | None = ...,
+    master_reference: int | None = ...,
+) -> PyGeometry: ...
+def array_to_pyinputdata(
+    lumen: object = ...,
+    eem: object = ...,
+    records: object = ...,
+    reference: object = ...,
+    diastole: object = ...,
+    label: object = ...,
+    structures: Mapping[str, np.ndarray] | None = ...,
+) -> PyInputData: ...
+def geometry_to_frames_array(
+    geometry: PyGeometry,
+) -> dict[str, dict[str, np.ndarray]]: ...
+def geometry_to_trimesh(
+    geometry: PyGeometry, contour_type: PyContourType | None = ...
+) -> trimesh.Trimesh: ...
+def structure_to_trimesh(
+    geometry: PyGeometry, kind: str, link_distance: float = ...
+) -> list[trimesh.Trimesh]: ...
+
 # The computation behind the functions of the same name in
 # multimodars.ccta.centerline_prep.
 def load_centerline(

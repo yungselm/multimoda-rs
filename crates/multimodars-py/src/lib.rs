@@ -2,6 +2,7 @@
 #![allow(clippy::too_many_arguments)]
 
 mod ccta;
+mod converters;
 mod intravascular;
 mod io;
 mod report;
@@ -49,6 +50,7 @@ fn python_module(_py: Python, m: pyo3::prelude::Bound<'_, PyModule>) -> PyResult
     ccta::scaling::register(&m)?;
     ccta::stitching::register(&m)?;
     io::register(&m)?;
+    converters::register(&m)?;
 
     // Updated class registration
     m.add_class::<PyInputData>()?;
