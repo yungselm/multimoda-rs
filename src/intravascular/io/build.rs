@@ -456,7 +456,7 @@ mod io_tests {
                     if s.closed {
                         assert!((p.z - frame.centroid.2).abs() <= spacing / 2.0 + 1e-9);
                     }
-                    assert_eq!(p.frame_index, frame.lumen.points[0].frame_index);
+                    assert_eq!(p.frame_index, frame.id);
                 }
             }
         }
@@ -564,6 +564,40 @@ mod io_tests {
         )
         .unwrap();
         dir
+    }
+
+    #[test]
+    fn test_build_numbers_points_by_their_frame() -> anyhow::Result<()> {
+        let dir = rest_dir_with_references("numbering");
+        let geometry = build_geometry_from_inputdata(
+            None,
+            Some(&dir),
+            "numbering",
+            true,
+            (4.5, 4.5),
+            0.5,
+            20,
+        )?;
+
+        let mut renumbered = false;
+        for (position, frame) in geometry.frames.iter().enumerate() {
+            let id = position as u32;
+            assert_eq!(frame.id, id);
+            assert_eq!(frame.lumen.id, id);
+            assert!(frame.lumen.points.iter().all(|p| p.frame_index == id));
+            for contour in frame.extras.values() {
+                assert_eq!(contour.id, id);
+                assert!(contour.points.iter().all(|p| p.frame_index == id));
+            }
+            // the image frame stays on the contour and on the reference point
+            renumbered |= frame.lumen.original_frame != id;
+            if let Some(reference) = frame.reference_point {
+                assert_eq!(reference.frame_index, frame.lumen.original_frame);
+            }
+        }
+        assert!(renumbered, "the fixture's image frames do not start at 0");
+        assert!(geometry.frames.iter().any(|f| !f.extras.is_empty()));
+        Ok(())
     }
 
     #[test]

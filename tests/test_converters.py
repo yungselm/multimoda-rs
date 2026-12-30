@@ -1,10 +1,13 @@
 # tests/test_converters.py
+import warnings
+
 import numpy as np
 import pytest
 
 import trimesh
 
 from multimodars import (
+    from_array_single,
     PyCenterline,
     PyContour,
     PyContourPoint,
@@ -330,7 +333,8 @@ class TestToArray:
         assert list(result) == ["lumen", "eem", "reference", "structures"]
         assert result["lumen"].shape == (3, 4)
         assert result["eem"].shape == (5, 4)
-        np.testing.assert_array_equal(result["reference"], [[40, 1.0, 2.0, 3.0]])
+        # the reference was set on image frame 40, its row is numbered like the lumen rows
+        np.testing.assert_array_equal(result["reference"], [[4, 1.0, 2.0, 3.0]])
         # contour counts the structures of the frame that have points
         structures = result["structures"]
         assert list(structures) == ["calcification", "sidebranch"]
@@ -388,6 +392,94 @@ class TestToArray:
         for key in ("lumen", "eem", "catheter", "wall", "reference"):
             np.testing.assert_array_equal(back[key], result[key])
         assert list(back["structures"]) == ["cap", "calcification"]
+
+    @pytest.mark.parametrize("with_records", [False, True])
+    def test_arrays_of_an_aligned_geometry_build_it_again(self, with_records):
+        # The build puts the image frames 10..21 in pullback order, the last image first,
+        # and numbers them from 0.
+        frames = list(range(10, 22))
+        angles = np.linspace(0, 2 * np.pi, 32, endpoint=False)
+        lumen = np.vstack(
+            [
+                np.column_stack(
+                    [
+                        np.full(32, frame),
+                        4.5 + (2.6 - 0.05 * k) * np.cos(angles),
+                        4.5 + (2.0 - 0.05 * k) * np.sin(angles),
+                        np.full(32, float(k)),
+                    ]
+                )
+                for k, frame in enumerate(frames)
+            ]
+        )
+        eem = lumen.copy()
+        eem[:, 1:3] = 4.5 + 1.3 * (eem[:, 1:3] - 4.5)
+        calcium = np.vstack(
+            [
+                lumen[lumen[:, 0] == 12][[0, 3, 6, 9]],
+                lumen[lumen[:, 0] == 18][[2, 5, 8]],
+            ]
+        )
+        record = np.array(
+            [(f, "D" if i % 2 == 0 else "S", 1.0, 2.0) for i, f in enumerate(frames)],
+            dtype=[("frame", "i4"), ("phase", "U1"), ("m1", "f8"), ("m2", "f8")],
+        )
+        input_data = numpy_to_inputdata(
+            lumen,
+            np.array([[10, 6.5, 4.5, 0.0], [17, 6.0, 4.0, 7.0]]),
+            True,
+            record=record if with_records else None,
+            eem_arr=eem,
+            label="pullback",
+            structures={"calcium": calcium},
+        )
+        geom, _ = from_array_single(
+            input_data,
+            step_rotation_deg=1.0,
+            range_rotation_deg=10.0,
+            n_points=0,
+            smooth=False,
+        )
+
+        # every point says which frame of the geometry it is on, the reference which image
+        assert [f.id for f in geom.frames] == list(range(len(geom.frames)))
+        assert geom.frames[0].lumen.original_frame == 21
+        for frame in geom.frames:
+            points = list(frame.lumen.points)
+            points += [p for c in frame.extras.values() for p in c.points]
+            points += [p for s in frame.structures for p in s.points]
+            assert {p.frame_index for p in points} == {frame.id}
+            if frame.reference_point is not None:
+                assert frame.reference_point.frame_index == frame.lumen.original_frame
+        assert sum(f.reference_point is not None for f in geom.frames) == 2
+        assert sum(len(f.structures) for f in geom.frames) == 2
+
+        arrays = to_array(geom)
+        on_frames = [f.id for f in geom.frames if f.reference_point is not None]
+        np.testing.assert_array_equal(arrays["reference"][:, 0], on_frames)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            back = numpy_to_geometry(
+                arrays["lumen"],
+                arrays["eem"],
+                arrays["catheter"],
+                arrays["wall"],
+                arrays["reference"],
+                label=geom.label,
+                structures=arrays["structures"],
+            )
+
+        assert len(back.frames) == len(geom.frames)
+        for before, after in zip(geom.frames, back.frames):
+            assert after.lumen.points_as_tuples() == before.lumen.points_as_tuples()
+            assert sorted(after.extras) == sorted(before.extras)
+            assert (after.reference_point is None) == (before.reference_point is None)
+            assert len(after.structures) == len(before.structures)
+        again = to_array(back)
+        for key in ("lumen", "eem", "catheter", "wall", "reference"):
+            np.testing.assert_array_equal(again[key], arrays[key])
+        for kind, rows in arrays["structures"].items():
+            np.testing.assert_array_equal(again["structures"][kind], rows)
 
     def test_geometry_pair_is_a_tuple_of_two(self):
         a = numpy_to_geometry(_rings([0, 1]), label="a")

@@ -43,6 +43,13 @@ def to_array(generic) -> np.ndarray | dict | tuple[dict, dict]:
         frame_index as in the other layers and ``contour`` the index of the
         structure within its frame. PyFrame and PyInputData carry the same key.
 
+        ``frame_index`` is the number the points of a frame carry. In a
+        geometry built by this package that is the frame's ``id``, its place
+        in the pullback, and not the image frame, which stays on
+        ``contour.original_frame`` and on the reference point. The
+        ``"reference"`` row of a frame is numbered like its lumen rows, so
+        :func:`numpy_to_geometry` builds the same frames again from the arrays.
+
     tuple[dict[str, np.ndarray], dict[str, np.ndarray]]
         For PyGeometryPair:
         A tuple of two dictionaries (one for geom_a, one for geom_b), each in the same format
@@ -170,13 +177,16 @@ def numpy_to_geometry(
         lumen rows have the same frame_index as is, no cloud is generated.
         Others are dropped with a warning.  Default is ``None``.
     master_reference : int, optional
-        Frame index of the master reference. Default ``None`` uses the most
-        proximal (first) reference.
+        Frame index of the master reference, numbered as the rows of
+        ``reference_arr``. Default ``None`` uses the most proximal (first)
+        reference.
 
     Returns
     -------
     geometry : PyGeometry
         Geometry object with frames constructed from the provided arrays.
+        The frames are in the order of their frame_index, which is also their
+        ``original_frame``.
 
     Raises
     ------

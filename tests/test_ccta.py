@@ -114,6 +114,7 @@ from multimodars.multimodars import (
     find_aortic_points,
     keep_largest_connected_component,
     stitch_parts,
+    vessel_of_centerline,
 )
 
 # ---------------------------------------------------------------------------
@@ -3350,6 +3351,23 @@ class TestLabelBranches:
         _, _, lca = example_centerlines
         results = labeling_core.label_branches(lca, dict(example_labelled))
         assert results["lca_branches"] == example_labelled["lca_branches"]
+
+    def test_vessel_of_centerline(self, example_centerlines, example_labelled):
+        _, rca, lca = example_centerlines
+        assert vessel_of_centerline(example_labelled, rca) == "rca"
+        assert vessel_of_centerline(example_labelled, lca) == "lca"
+        # only the two point lists are read, and a vessel without points is no candidate
+        points = {
+            "rca_points": example_labelled["rca_points"],
+            "lca_points": example_labelled["lca_points"],
+        }
+        assert vessel_of_centerline(points, lca) == "lca"
+        assert vessel_of_centerline({**points, "lca_points": []}, lca) == "rca"
+        del points["rca_points"]
+        assert vessel_of_centerline(points, rca) == "lca"
+        for empty in ({}, {"rca_points": [], "lca_points": []}):
+            with pytest.raises(ValueError, match="no 'rca_points' or 'lca_points'"):
+                vessel_of_centerline(empty, lca)
 
     def test_removed_branch_gets_no_label(self, example_centerlines, example_labelled):
         _, _, lca = example_centerlines

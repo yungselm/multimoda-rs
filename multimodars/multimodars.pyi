@@ -1220,6 +1220,7 @@ def label_branches_pair(
     results: dict,
     bounding_sphere_radius_mm: float = ...,
 ) -> dict: ...
+def vessel_of_centerline(results: dict, centerline: PyCenterline) -> str: ...
 def label_anomalous_region(
     centerline: PyCenterline,
     frames: list[PyFrame],

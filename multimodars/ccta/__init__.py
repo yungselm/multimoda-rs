@@ -10,7 +10,7 @@ from ..io.write_geometries import export_section_stl as export_section_stl
 from . import centerline_prep, labeling, mesh_regions, scaling, stitching
 from . import debug_plots as debug_plots
 from . import postprocessing as _postprocessing
-from ._results import branches_key, vessel_of_centerline
+from ..multimodars import vessel_of_centerline as _vessel_of_centerline
 
 if TYPE_CHECKING:
     from ..multimodars import (
@@ -247,7 +247,7 @@ def scale(
     )
 
     # Read per call: every sync_results_to_mesh moves the labels with the mesh.
-    labels_key = branches_key(vessel_of_centerline(results, cl_vessel))
+    labels_key = f"{_vessel_of_centerline(results, cl_vessel)}_branches"
 
     scaled_distal = scaling.scale_region_centerline_morphing(
         mesh=results["mesh"],

@@ -256,9 +256,8 @@ fn new_frames_by_sample_rate(geometry: &Geometry, mut z_coords: Vec<f64>) -> Geo
     for (new_id, frame) in new_frames.iter_mut().enumerate() {
         let id_u32 = new_id as u32;
 
-        frame.id = id_u32;
+        frame.renumber(id_u32);
 
-        frame.lumen.id = id_u32;
         for pt in frame.lumen.points.iter_mut() {
             pt.z = frame.centroid.2;
         }
@@ -267,7 +266,6 @@ fn new_frames_by_sample_rate(geometry: &Geometry, mut z_coords: Vec<f64>) -> Geo
         }
 
         for extra in frame.extras.values_mut() {
-            extra.id = id_u32;
             for pt in extra.points.iter_mut() {
                 pt.z = frame.centroid.2;
             }
@@ -276,7 +274,6 @@ fn new_frames_by_sample_rate(geometry: &Geometry, mut z_coords: Vec<f64>) -> Geo
         if let Some(ref mut rp) = frame.reference_point {
             rp.z = frame.centroid.2;
         }
-        frame.set_structure_frame_index(id_u32);
     }
 
     Geometry {

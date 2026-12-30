@@ -10,6 +10,7 @@ use multimodars::ccta::labeled_mesh::Vessel;
 use multimodars::ccta::labeling::{
     self, coronary, pullback, topology, CoronarySettings, LabelSettings,
 };
+use nalgebra::Vector3;
 use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -30,6 +31,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(label_geometry, m)?)?;
     m.add_function(wrap_pyfunction!(label_branches, m)?)?;
     m.add_function(wrap_pyfunction!(label_branches_pair, m)?)?;
+    m.add_function(wrap_pyfunction!(vessel_of_centerline, m)?)?;
     m.add_function(wrap_pyfunction!(label_anomalous_region, m)?)?;
     m.add_function(wrap_pyfunction!(find_centerline_bounded_points, m)?)?;
     m.add_function(wrap_pyfunction!(remove_occluded_points, m)?)?;
@@ -197,6 +199,52 @@ pub fn label_branches_pair<'py>(
     report.finish(labelled)?;
     write_labels(&results, &before, &labeled)?;
     Ok(results)
+}
+
+/// ``"rca"`` or ``"lca"``: the coronary whose labelled points lie nearest to a centerline.
+///
+/// Every ``len // 2000``-th point of ``results["rca_points"]`` and ``results["lca_points"]``
+/// is measured against the nearest centerline point, and the vessel with the smaller mean
+/// distance is returned (the RCA if they are equal).
+///
+/// Parameters
+/// ----------
+/// results : dict
+///     Labelled results with ``"rca_points"`` and/or ``"lca_points"``.
+/// centerline : PyCenterline
+///     Centerline of one of the two coronaries.
+///
+/// Returns
+/// -------
+/// str
+///     ``"rca"`` or ``"lca"``.
+///
+/// Raises
+/// ------
+/// ValueError
+///     If ``results`` has neither list, or both are empty.
+#[pyfunction]
+pub fn vessel_of_centerline(
+    py: Python<'_>,
+    results: &Bound<'_, PyDict>,
+    centerline: &PyCenterline,
+) -> PyResult<&'static str> {
+    let points = |vessel: Vessel| -> PyResult<Vec<Vector3<f64>>> {
+        match results.get_item(vessel.points_region())? {
+            Some(listed) if listed.is_truthy()? => Ok(listed
+                .extract::<Vec<[f64; 3]>>()?
+                .into_iter()
+                .map(Vector3::from)
+                .collect()),
+            _ => Ok(Vec::new()),
+        }
+    };
+    let rca = points(Vessel::Rca)?;
+    let lca = points(Vessel::Lca)?;
+    let centerline = centerline.to_rust_centerline();
+    py.detach(|| labeling::vessel_of_points(&rca, &lca, &centerline))
+        .map(Vessel::name)
+        .map_err(PyValueError::new_err)
 }
 
 /// Split the pullback branch into proximal, anomalous and distal regions.

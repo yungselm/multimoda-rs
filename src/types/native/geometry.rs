@@ -418,17 +418,20 @@ impl Geometry {
             next_contour_id = next_contour_id.wrapping_add(1);
 
             for p in frame.lumen.points.iter_mut() {
+                p.frame_index = new_frame_id;
                 p.z = assigned_z;
             }
             if let Some(ref mut c) = frame.lumen.centroid {
                 c.2 = assigned_z;
             }
+            frame.set_structure_frame_index(new_frame_id);
 
             for contour in frame.extras.values_mut() {
                 contour.id = next_contour_id;
                 next_contour_id = next_contour_id.wrapping_add(1);
 
                 for p in contour.points.iter_mut() {
+                    p.frame_index = new_frame_id;
                     p.z = assigned_z;
                 }
                 if let Some(ref mut c) = contour.centroid {

@@ -3,6 +3,7 @@
 use crate::ccta::labeled_mesh::{LabeledMesh, Vessel};
 use crate::report::Report;
 use crate::types::native::Centerline;
+use nalgebra::Vector3;
 use rstar::RTree;
 use std::collections::BTreeMap;
 
@@ -34,26 +35,32 @@ fn squared_distances(
         .collect()
 }
 
-/// The coronary whose labelled vertices lie nearest to `centerline`, by the mean distance of
-/// about 2000 of them. Fails if neither coronary has vertices.
-pub fn vessel_of_centerline(
-    labeled: &LabeledMesh,
+/// The coronary whose points lie nearest to `centerline`, by the mean distance of about 2000
+/// of them: `count` is how many points a coronary has and `point` gives one of them.
+fn nearest_vessel(
+    count: impl Fn(Vessel) -> usize,
+    point: impl Fn(Vessel, usize) -> Vector3<f64>,
     centerline: &Centerline,
 ) -> Result<Vessel, String> {
     let tree = tree_of(centerline.points.iter());
     let mut nearest: Option<(Vessel, f64)> = None;
     for vessel in Vessel::ALL {
-        let vertices = labeled.region(vessel.points_region());
-        if vertices.is_empty() {
+        let points = count(vessel);
+        if points == 0 {
             continue;
         }
-        let sample: Vec<usize> = vertices
-            .iter()
-            .step_by((vertices.len() / 2000).max(1))
-            .copied()
-            .collect();
-        let found = squared_distances(labeled, &sample, &tree);
-        let mean = found.iter().map(|d| d.sqrt()).sum::<f64>() / found.len() as f64;
+        let mut sum = 0.0;
+        let mut sampled = 0usize;
+        for index in (0..points).step_by((points / 2000).max(1)) {
+            let p = point(vessel, index);
+            let p = [p.x, p.y, p.z];
+            let squared = tree.nearest_neighbor(p).map_or(f64::INFINITY, |n| {
+                (n[0] - p[0]).powi(2) + (n[1] - p[1]).powi(2) + (n[2] - p[2]).powi(2)
+            });
+            sum += squared.sqrt();
+            sampled += 1;
+        }
+        let mean = sum / sampled as f64;
         if nearest.is_none_or(|(_, best)| mean < best) {
             nearest = Some((vessel, mean));
         }
@@ -61,6 +68,38 @@ pub fn vessel_of_centerline(
     nearest
         .map(|(vessel, _)| vessel)
         .ok_or_else(|| "results has no 'rca_points' or 'lca_points'".to_string())
+}
+
+/// The coronary whose labelled vertices lie nearest to `centerline`, by the mean distance of
+/// about 2000 of them. Fails if neither coronary has vertices.
+pub fn vessel_of_centerline(
+    labeled: &LabeledMesh,
+    centerline: &Centerline,
+) -> Result<Vessel, String> {
+    nearest_vessel(
+        |vessel| labeled.region(vessel.points_region()).len(),
+        |vessel, index| labeled.mesh.vertices[labeled.region(vessel.points_region())[index]],
+        centerline,
+    )
+}
+
+/// [`vessel_of_centerline`] for the points of the two coronaries as they are listed, for a
+/// caller that has no mesh: every `len / 2000`-th point of a list is measured. Fails if both
+/// lists are empty.
+pub fn vessel_of_points(
+    rca: &[Vector3<f64>],
+    lca: &[Vector3<f64>],
+    centerline: &Centerline,
+) -> Result<Vessel, String> {
+    let points = |vessel| match vessel {
+        Vessel::Rca => rca,
+        Vessel::Lca => lca,
+    };
+    nearest_vessel(
+        |vessel| points(vessel).len(),
+        |vessel, index| points(vessel)[index],
+        centerline,
+    )
 }
 
 /// Gives every vertex of a coronary to one branch of `centerline` and stores the split in
@@ -277,6 +316,21 @@ mod tests {
         assert_eq!(labeled.branches[&Vessel::Lca][&0], [2]);
         assert_eq!(labeled.branches[&Vessel::Lca][&1], [3]);
         assert!(!labeled.branches.contains_key(&Vessel::Rca));
+    }
+
+    #[test]
+    fn test_vessel_of_points_measures_the_lists_as_they_are() {
+        let far = [Vector3::new(50.0, 50.0, 0.0), Vector3::new(60.0, 50.0, 0.0)];
+        let near = [Vector3::new(5.0, 3.0, 0.0), Vector3::new(2.0, 0.5, 0.0)];
+        let centerline = centerline();
+        assert_eq!(vessel_of_points(&far, &near, &centerline), Ok(Vessel::Lca));
+        assert_eq!(vessel_of_points(&near, &far, &centerline), Ok(Vessel::Rca));
+        // A vessel without points is not a candidate, and equally near lists give the RCA.
+        assert_eq!(vessel_of_points(&[], &far, &centerline), Ok(Vessel::Lca));
+        assert_eq!(vessel_of_points(&near, &near, &centerline), Ok(Vessel::Rca));
+        assert!(vessel_of_points(&[], &[], &centerline)
+            .unwrap_err()
+            .contains("no 'rca_points' or 'lca_points'"));
     }
 
     #[test]

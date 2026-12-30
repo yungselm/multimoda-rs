@@ -335,6 +335,46 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   `clusters`. `ccta::stitching::stitch::lumen_surface` builds its tube with
   `contour_surface` and returns an error for frames without lumen points, where it returned
   a mesh without faces.
+- The vessel a centerline belongs to (`"rca"` or `"lca"`), which `ccta.scale` needs to find
+  the branch labels, is found in Rust: the extension has `vessel_of_centerline(results,
+  centerline)` and the core `ccta::labeling::vessel_of_points`. It reads the same points as
+  the Python function it replaces (every `len // 2000`-th of `"rca_points"` and
+  `"lca_points"`) and gave the same answer in 400 of 400 random cases, the error for results
+  without coronary points included. `multimodars/ccta/_results.py` is removed: this was its
+  last function in use, and the package no longer imports scipy anywhere.
+- scipy and networkx are no longer installed with the package. The package runs without
+  them: its tests pass with both blocked, except the 26 that compare against trimesh
+  functions which need them. `scipy` is now part of the `viz` extra, because trimesh needs
+  it to draw the rings of `plot_boundary_edges`, and both are in the `test` dependency group
+  (and with it in `dev`). Install them yourself if you call trimesh functions that need
+  them (`split`, `convex_hull`, `fill_holes`, `nearest`, ...) on the meshes the package
+  returns. `uv.lock` is not updated.
+
+### Fixed
+- The points of a geometry say which frame they are on. In every geometry the package
+  builds (`from_file_*`, `from_array_*`), resamples or cuts to the overlap of a pair, the
+  `frame_index` of each lumen, EEM, catheter, wall and structure point is now the `id` of
+  its frame. Before, the points kept an older number: the image frame when there were no
+  records, an order from the middle of the build when there were, so it matched neither the
+  frame's `id` nor its `original_frame`. The image frame is where it was, on
+  `contour.original_frame` and on `reference_point.frame_index`. No coordinate changes.
+  New in the core: `Frame::renumber`.
+- `to_array` of a geometry or frame and `numpy_to_geometry` now undo each other. The
+  `"reference"` row of a frame is numbered like the lumen rows of its frame instead of
+  carrying the image frame, and with the fix above all rows are numbered by frame `id`.
+  Before, `numpy_to_geometry` on the arrays of an aligned geometry returned the frames in
+  reversed order, dropped or misplaced the reference points (with the warning "dropped
+  reference point(s) ... without lumen rows") and dropped structures; this was so for all
+  13 geometries tried (single pullbacks from arrays with and without records, smoothing and
+  catheter, from files, and both sides of pairs), which now come back with the same frames,
+  references, extras and structures and without a warning.
+  - What changes for callers: the first column of the arrays from `to_array(geometry)`,
+    `to_array(frame)`, `to_array(contour)` and `geometry_to_frames_array` is the frame `id`
+    for geometries from the pipeline (in 65 arrays recorded before and after, only this
+    column differs). The `"reference"` rows no longer hold the image frame; read
+    `frame.reference_point.frame_index` or `geometry.reference_frames()` for it. A geometry
+    built from arrays has the row numbers as `original_frame`, so after a round trip
+    `master_reference` is given in row numbers.
 
 ## [0.14.0]
 

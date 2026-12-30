@@ -87,11 +87,7 @@ impl Frame {
         z_value: Option<f64>,
     ) {
         if let Some(new_id) = id {
-            self.id = new_id;
-            self.lumen.id = new_id;
-            for contour in self.extras.values_mut() {
-                contour.id = new_id;
-            }
+            self.renumber(new_id);
         }
         if let Some(new_points) = lumen_points.clone() {
             self.lumen.points = new_points.clone();
@@ -143,6 +139,27 @@ impl Frame {
         for p in self.structures.iter_mut().flat_map(|s| s.points.iter_mut()) {
             p.z += dz;
         }
+    }
+
+    /// Gives the frame the number `id`: its own id, the ids of its contours and the
+    /// `frame_index` of every point of its contours and structures, so that all of them say
+    /// which frame of the geometry they are on.
+    ///
+    /// The reference point keeps its `frame_index`, which is the original frame it was set
+    /// on (like `Contour::original_frame`).
+    pub fn renumber(&mut self, id: u32) {
+        self.id = id;
+        self.lumen.id = id;
+        for point in &mut self.lumen.points {
+            point.frame_index = id;
+        }
+        for contour in self.extras.values_mut() {
+            contour.id = id;
+            for point in &mut contour.points {
+                point.frame_index = id;
+            }
+        }
+        self.set_structure_frame_index(id);
     }
 
     /// Sets frame_index of every structure point, used when frames are renumbered.
@@ -958,5 +975,57 @@ mod frame_tests {
 
         let rp = frame.reference_point.expect("reference point present");
         assert_eq!(rp.z, new_z_value);
+    }
+
+    #[test]
+    fn test_renumber_numbers_contours_points_and_structures() {
+        use crate::types::native::structure::StructureKind;
+
+        let point = |frame_index: u32| ContourPoint {
+            frame_index,
+            point_index: 0,
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+            aortic: false,
+        };
+        let contour = |kind: ContourType| Contour {
+            id: 40,
+            original_frame: 40,
+            points: vec![point(40), point(40)],
+            centroid: None,
+            aortic_thickness: None,
+            pulmonary_thickness: None,
+            kind,
+        };
+        let mut frame = Frame {
+            id: 40,
+            centroid: (1.0, 2.0, 3.0),
+            lumen: contour(ContourType::Lumen),
+            extras: HashMap::from([(ContourType::Eem, contour(ContourType::Eem))]),
+            reference_point: Some(point(40)),
+            structures: vec![Structure::new(
+                StructureKind::Calcification,
+                true,
+                vec![point(40)],
+            )],
+        };
+
+        frame.renumber(7);
+
+        let eem = &frame.extras[&ContourType::Eem];
+        assert_eq!((frame.id, frame.lumen.id, eem.id), (7, 7, 7));
+        assert!(frame.lumen.points.iter().all(|p| p.frame_index == 7));
+        assert!(eem.points.iter().all(|p| p.frame_index == 7));
+        assert_eq!(frame.structures[0].points[0].frame_index, 7);
+        // the image frame is kept where it is recorded
+        assert_eq!(frame.lumen.original_frame, 40);
+        assert_eq!(eem.original_frame, 40);
+        assert_eq!(frame.reference_point.unwrap().frame_index, 40);
+
+        // setting the id through set_value numbers the frame the same way
+        frame.set_value(Some(9), None, None, None);
+        assert_eq!((frame.id, frame.lumen.points[0].frame_index), (9, 9));
+        assert_eq!(frame.structures[0].points[0].frame_index, 9);
     }
 }

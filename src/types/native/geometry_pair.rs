@@ -50,19 +50,14 @@ impl GeometryPair {
     }
 }
 
-/// Frames in `range`, with frame and contour ids renumbered from 0.
+/// Frames in `range`, renumbered from 0 with their contours and points.
 fn slice_geometry(geometry: &Geometry, range: Range<usize>) -> Geometry {
     let frames = geometry.frames[range]
         .iter()
         .cloned()
         .enumerate()
         .map(|(new_id, mut frame)| {
-            let id = new_id as u32;
-            frame.id = id;
-            frame.lumen.id = id;
-            for contour in frame.extras.values_mut() {
-                contour.id = id;
-            }
+            frame.renumber(new_id as u32);
             frame
         })
         .collect();

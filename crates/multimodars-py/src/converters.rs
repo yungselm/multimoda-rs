@@ -230,7 +230,8 @@ fn structures_dict<'py>(
 }
 
 /// The layers of a frame by name: the lumen, the extras under their name in lower case and
-/// the reference point. A later layer of the same name replaces an earlier one.
+/// the reference point, all numbered as the lumen is. A later layer of the same name
+/// replaces an earlier one.
 fn frame_tables(frame: &PyFrame) -> Vec<(String, Table)> {
     let mut tables: Vec<(String, Table)> = Vec::new();
     let mut set = |name: String, table: Table| match tables.iter_mut().find(|(n, _)| *n == name) {
@@ -250,10 +251,19 @@ fn frame_tables(frame: &PyFrame) -> Vec<(String, Table)> {
     for name in names {
         set(name.to_lowercase(), point_rows(&frame.extras[name].points));
     }
-    set(
-        "reference".to_string(),
-        point_rows(frame.reference_point.as_ref()),
-    );
+    // A reference point carries the original frame it was set on. Its row is numbered like
+    // the lumen rows of its frame, which is where `numpy_to_geometry` puts it back.
+    let number = frame
+        .lumen
+        .points
+        .first()
+        .map_or(frame.id, |point| point.frame_index);
+    let reference: Vec<[f64; 4]> = frame
+        .reference_point
+        .iter()
+        .map(|point| [number as f64, point.x, point.y, point.z])
+        .collect();
+    set("reference".to_string(), Table::from_rows(&reference));
     tables
 }
 
