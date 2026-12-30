@@ -40,8 +40,8 @@ import pyvista as pv
 import trimesh
 
 import multimodars as mm
-from multimodars.ccta.stitching import core as stitching_core
 from multimodars.ccta.stitching import open_boundary_edges
+from multimodars.multimodars import stitch_parts
 
 DEFAULT_CASE = "/mnt/c/Users/ansel/OneDrive/arcomo_test"
 
@@ -266,57 +266,22 @@ def replay(case: str, sync_tree: bool) -> dict:
 def stitch_with_parts(
     case_data: dict, remove: list[str], use_tree: bool, cuts: dict
 ) -> dict:
-    """Run the removal and the stitch, capturing the parts the stitch merges.
-
-    Wraps three of the stitch module's internals for the duration of the call:
-    the ring stitcher (proximal and distal patches), the side-branch
-    reconnection (cut CCTA mesh, IV wall with holes, bridges) and the IV mesh
-    builder (IV wall when there is no side-branch step).
-    """
+    """Run the removal and the stitch, with the parts the stitch merges: the
+    cut CCTA mesh, the proximal and distal patches, the IV wall (with a hole
+    for every reconnected side branch) and the bridges to the side branches."""
     removed = mm.remove_labeled_points_from_mesh(
         case_data["results"], remove, target_boundaries=2
     )
-    parts: dict = {"bridges": [], "ring_patches": []}
-    real_stitch_rings = stitching_core._stitch_rings
-    real_reconnect = stitching_core.reconnect_side_branches
-    real_to_trimesh = stitching_core.geometry_to_trimesh
-
-    def spy_to_trimesh(*args, **kwargs):
-        parts["iv_wall"] = real_to_trimesh(*args, **kwargs)
-        return parts["iv_wall"]
-
-    def spy_stitch_rings(*args, **kwargs):
-        patch = real_stitch_rings(*args, **kwargs)
-        parts["ring_patches"].append(patch)
-        return patch
-
-    def spy_reconnect(ccta, iv, *args, **kwargs):
-        parts["ring_patches"] = parts["ring_patches"][:2]  # prox, dist so far
-        out = real_reconnect(ccta, iv, *args, **kwargs)
-        parts["ccta"], parts["iv_wall"], parts["bridges"] = out
-        return out
-
-    stitching_core._stitch_rings = spy_stitch_rings
-    stitching_core.reconnect_side_branches = spy_reconnect
-    stitching_core.geometry_to_trimesh = spy_to_trimesh
-    try:
-        stitched = mm.stitch_ccta_to_intravascular(
-            case_data["aligned"],
-            removed["mesh"],
-            copy.deepcopy(removed),
-            tree=case_data["tree"] if use_tree else None,
-            centerlines=case_data["centerlines"],
-            **cuts,
-            **STITCH,
-        )
-    finally:
-        stitching_core._stitch_rings = real_stitch_rings
-        stitching_core.reconnect_side_branches = real_reconnect
-        stitching_core.geometry_to_trimesh = real_to_trimesh
-
-    prox, dist = parts["ring_patches"][:2]
-    parts.setdefault("ccta", removed["mesh"])  # no tree: no branch was cut
-    parts.update(prox_patch=prox, dist_patch=dist, stitched=stitched["mesh"])
+    stitched, parts = stitch_parts(
+        case_data["aligned"],
+        removed["mesh"],
+        copy.deepcopy(removed),
+        tree=case_data["tree"] if use_tree else None,
+        centerlines=case_data["centerlines"],
+        **cuts,
+        **STITCH,
+    )
+    parts["stitched"] = stitched["mesh"]
     return parts
 
 

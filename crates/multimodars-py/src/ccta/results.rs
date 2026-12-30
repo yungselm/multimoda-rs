@@ -8,7 +8,7 @@
 //! `"boundary_points_2"`, ... hold one ring each in walk order, `"boundary_points"` all of
 //! them one after the other.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use multimodars::ccta::discretizing::SurfaceMesh;
 use multimodars::ccta::labeled_mesh::{LabeledMesh, VertexLookup, Vessel};
@@ -232,6 +232,11 @@ fn updated_results<'py>(
 }
 
 impl Rings {
+    /// Whether `results` stored every rim under a key of its own.
+    pub fn has_ring_keys(&self) -> bool {
+        self.per_ring
+    }
+
     /// A copy of `results` for a mesh that lost vertices: with the mesh, labels and rims of
     /// `after`, which replace the rims `results` had. `before` is the mesh that was read.
     pub fn trimmed<'py>(
@@ -284,7 +289,22 @@ fn read_labels(results: &Bound<'_, PyDict>, strict: bool) -> PyResult<(LabeledMe
     let mesh = results
         .get_item("mesh")?
         .ok_or_else(|| PyKeyError::new_err("mesh"))?;
-    let mut labeled = LabeledMesh::new(surface_mesh(&mesh)?);
+    read_labels_on(&mesh, results, strict)
+}
+
+/// The labels of `results` on `mesh`, which need not be `results["mesh"]`: every vertex at
+/// the place of a labelled point has the label, points that are no vertex of the mesh are
+/// left out.
+pub fn labels_on(mesh: &Bound<'_, PyAny>, results: &Bound<'_, PyDict>) -> PyResult<LabeledMesh> {
+    read_labels_on(mesh, results, false).map(|(labeled, _)| labeled)
+}
+
+fn read_labels_on(
+    mesh: &Bound<'_, PyAny>,
+    results: &Bound<'_, PyDict>,
+    strict: bool,
+) -> PyResult<(LabeledMesh, VertexLookup)> {
+    let mut labeled = LabeledMesh::new(surface_mesh(mesh)?);
     let lookup = VertexLookup::new(&labeled.mesh);
     let vertices = |name: &str, value: &Bound<'_, PyAny>| -> PyResult<Vec<usize>> {
         let points: Vec<[f64; 3]> = value.extract()?;
@@ -375,4 +395,54 @@ pub fn new_results<'py>(
     results.set_item("mesh", mesh)?;
     write_labels(&results, &Labels::none(), labeled)?;
     Ok(results)
+}
+
+/// Bit pattern of a place, `-0.0` folded into `0.0`.
+fn place_key((x, y, z): Point3D) -> [u64; 3] {
+    [x, y, z].map(|value| (value + 0.0).to_bits())
+}
+
+/// `points` without those at the places `gone`: the list itself if it holds none of them,
+/// and anything that is no list as it is.
+fn without_places<'py>(
+    points: &Bound<'py, PyAny>,
+    gone: &HashSet<[u64; 3]>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let Ok(list) = points.cast::<PyList>() else {
+        return Ok(points.clone());
+    };
+    let stays = |point: &Bound<'py, PyAny>| match point.extract::<Point3D>() {
+        Ok(point) => !gone.contains(&place_key(point)),
+        Err(_) => true,
+    };
+    if list.iter().all(|point| stays(&point)) {
+        return Ok(points.clone());
+    }
+    let left: Vec<Bound<'py, PyAny>> = list.iter().filter(stays).collect();
+    Ok(PyList::new(points.py(), left)?.into_any())
+}
+
+/// Removes the points at the places `dropped` from every list of points in `results`, the
+/// branch lists and the rings included.
+pub fn drop_points(results: &Bound<'_, PyDict>, dropped: &[Point3D]) -> PyResult<()> {
+    let gone: HashSet<[u64; 3]> = dropped.iter().copied().map(place_key).collect();
+    let mut changed = Vec::new();
+    for (name, value) in results.iter() {
+        let is_branches = name
+            .extract::<String>()
+            .is_ok_and(|name| name.ends_with("_branches"));
+        if let (true, Ok(branches)) = (is_branches, value.cast::<PyDict>()) {
+            let filtered = PyDict::new(results.py());
+            for (branch, points) in branches.iter() {
+                filtered.set_item(branch, without_places(&points, &gone)?)?;
+            }
+            changed.push((name, filtered.into_any()));
+        } else if is_point_list(&value) {
+            changed.push((name, without_places(&value, &gone)?));
+        }
+    }
+    for (name, value) in changed {
+        results.set_item(name, value)?;
+    }
+    Ok(())
 }

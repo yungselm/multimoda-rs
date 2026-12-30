@@ -8,8 +8,9 @@ and IDEs can offer autocompletion and type checking for downstream code.
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 import numpy as np
 import trimesh
 
@@ -1327,6 +1328,200 @@ def fill_ring_on_vessel_wall(
     ring: list[int] | np.ndarray,
     axis: np.ndarray | list,
 ) -> tuple[trimesh.Trimesh, np.ndarray]: ...
+
+# ---------------------------------------------------------------------------
+# Stitching: plane helpers, boundary rings, end cuts, side branches and the stitch
+#
+# The computation behind the private functions of ``multimodars.ccta.stitching``.
+# A ring is a list of ``(x, y, z)`` tuples in walk order; a function that changes
+# the mesh returns the new mesh.
+# ---------------------------------------------------------------------------
+
+_Point = tuple[float, float, float]
+_Points = list[_Point] | np.ndarray
+
+def plane_normal_svd(pts: _Points) -> np.ndarray: ...
+def clamp_to_plane(
+    points: _Points,
+    plane_origin: _Point | np.ndarray,
+    plane_normal: np.ndarray | list[float],
+    overshoot: float = ...,
+) -> list[_Point]: ...
+def shift_plane_clear_of(
+    origin: _Point | np.ndarray,
+    normal: np.ndarray | list[float],
+    points: _Points,
+    outward: np.ndarray | list[float],
+    overshoot: float,
+) -> tuple[np.ndarray, np.ndarray, float]: ...
+def enforce_layer_gap_from_plane(
+    mesh: trimesh.Trimesh,
+    seed_indices: Collection[int] | np.ndarray,
+    plane_origin: _Point | np.ndarray,
+    plane_normal: np.ndarray | list[float],
+    layer_step_mm: float = ...,
+    n_rings: int = ...,
+) -> trimesh.Trimesh: ...
+def fast_fix_normals(mesh: trimesh.Trimesh) -> None: ...
+def boundary_rings(results: dict, mesh: trimesh.Trimesh) -> list[list[_Point]]: ...
+def assign_rings_to_ends(
+    rings: list[list[_Point]],
+    prox_centroid: _Point | np.ndarray,
+    dist_centroid: _Point | np.ndarray,
+) -> tuple[list[_Point], list[_Point], list[int]]: ...
+def ring_calibre(pts: _Points) -> float: ...
+def smooth_ring_preserving_size(
+    points: _Points, iterations: int = ..., alpha: float = ...
+) -> list[_Point]: ...
+def redistribute_ring_evenly(
+    points: _Points, n_out: int | None = ...
+) -> list[_Point]: ...
+def toward_aorta(
+    ring_centroid: _Point | np.ndarray,
+    aorta_pts: _Points | None,
+    fallback: np.ndarray | list[float] | None,
+) -> tuple[np.ndarray | None, str]: ...
+def condition_ostium_ring(
+    mesh: trimesh.Trimesh,
+    ring: _Points,
+    prox_centroid: _Point | np.ndarray,
+    iv_frame_pts: list[PyContourPoint] | None,
+    outward: np.ndarray | list[float] | None,
+    angle_threshold_deg: float,
+    overshoot: float,
+    aorta_pts: _Points | None = ...,
+) -> tuple[list[_Point], trimesh.Trimesh]: ...
+def fit_open_spline_ring(points: _Points, smoothing: float = ...) -> list[_Point]: ...
+def blend_half_seams(
+    half_a: _Points,
+    half_b: _Points,
+    seam_points_a: int,
+    seam_points_b: int,
+) -> tuple[list[_Point], np.ndarray]: ...
+def condition_ostium_ring_two_half(
+    mesh: trimesh.Trimesh,
+    ring: _Points,
+    prox_centroid: _Point | np.ndarray,
+    iv_frame_pts: list[PyContourPoint] | None,
+    aortic_thickness: float | None,
+    clamp_overshoot: float,
+    angle_threshold_deg: float = ...,
+    smoothing: float | None = ...,
+    taper_layers: int = ...,
+    seam_points_a: int = ...,
+    seam_points_b: int = ...,
+) -> tuple[list[_Point], trimesh.Trimesh, np.ndarray | None]: ...
+def carry_ring_weights(
+    ring: _Points, weights: np.ndarray | list[float], new_ring: _Points
+) -> np.ndarray: ...
+def densify_boundary(
+    mesh: trimesh.Trimesh, ring: _Points, target_n: int
+) -> tuple[trimesh.Trimesh, list[_Point]]: ...
+def order_points_list(mesh: trimesh.Trimesh, points: _Points) -> list[_Point]: ...
+def adjust_start_point_by_z(boundary_pts: _Points) -> list[_Point]: ...
+def rotate_to_nearest_iv(
+    boundary_pts: _Points, iv_pt: PyContourPoint
+) -> list[_Point]: ...
+def fix_ring_direction_by_distance(
+    boundary_pts: _Points, iv_pts: list[PyContourPoint], point_step: int
+) -> list[_Point]: ...
+def fix_ring_direction_by_winding(
+    boundary_pts: _Points, iv_pts: list[PyContourPoint]
+) -> list[_Point]: ...
+def ring_is_ostium(ring: _Points, results: dict, min_fraction: float = ...) -> bool: ...
+def prepare_prox_dist_boundary_pts(
+    mesh: trimesh.Trimesh,
+    results: dict,
+    prox_centroid: _Point | np.ndarray,
+    dist_centroid: _Point | np.ndarray,
+    proximal_is_ostium: bool | None = ...,
+    proximal_iv_frame_pts: list[PyContourPoint] | None = ...,
+    ostium_angle_threshold_deg: float = ...,
+    clamp_overshoot: float = ...,
+    target_n: int | None = ...,
+    prox_outward: np.ndarray | list[float] | None = ...,
+    prox_start_mode: str = ...,
+    proximal_aortic_thickness: float | None = ...,
+    seam_points_a: int = ...,
+    seam_points_b: int = ...,
+    clean_ends: Collection[str] | None = ...,
+) -> tuple[list[_Point], list[_Point], trimesh.Trimesh, np.ndarray | None]: ...
+def cut_clean_ends(
+    mesh: trimesh.Trimesh,
+    results: dict,
+    tree: PyDiscretizedVesselTree,
+    prox_centroid: _Point | np.ndarray,
+    dist_centroid: _Point | np.ndarray,
+    proximal_is_ostium: bool | None,
+    proximal_cut_slice: int | None = ...,
+    distal_cut_slice: int | None = ...,
+) -> tuple[trimesh.Trimesh, dict, dict[str, int], bool]: ...
+def end_target(
+    results: dict,
+    tree: PyDiscretizedVesselTree,
+    end: str,
+    ring: _Points,
+) -> tuple[str, int, int | None]: ...
+def side_branch_targets(
+    ccta_mesh: trimesh.Trimesh, results: dict, tree: PyDiscretizedVesselTree
+) -> list[tuple[str, int]]: ...
+def reconnect_side_branches_report(
+    ccta_mesh: trimesh.Trimesh,
+    iv_mesh: trimesh.Trimesh,
+    iv_frames: list[PyFrame],
+    results: dict,
+    tree: PyDiscretizedVesselTree,
+    centerlines: Mapping[str, PyCenterline],
+    cut_slices: dict[tuple[str, int], int] | None = ...,
+    max_hole_fraction: float = ...,
+    max_ring_spacing_mm: float = ...,
+) -> tuple[
+    trimesh.Trimesh,
+    trimesh.Trimesh,
+    list[trimesh.Trimesh],
+    dict[tuple[str, int], int],
+    dict[tuple[str, int], str],
+]: ...
+def loose_pieces(mesh: trimesh.Trimesh) -> list[np.ndarray]: ...
+def branch_path(
+    centerline: PyCenterline, branch_id: int, start: _Point | np.ndarray
+) -> np.ndarray: ...
+def sweep_ring(ring: _Points, path: _Points) -> np.ndarray: ...
+def stitch_rings(
+    boundary_pts: _Points,
+    iv_pts: Sequence[PyContourPoint] | _Points,
+    outward_direction: np.ndarray | list[float] | None = ...,
+    fillet_bulge: float = ...,
+    fillet_layers: int = ...,
+    fillet_weight: np.ndarray | list[float] | None = ...,
+    fillet_direction: np.ndarray | list[float] | None = ...,
+) -> trimesh.Trimesh: ...
+def stitch_parts(
+    iv_mesh: PyGeometry,
+    mesh: trimesh.Trimesh,
+    results: dict,
+    n_points_iv_cont: int = ...,
+    prox_start_mode: str = ...,
+    dist_start_mode: str = ...,
+    proximal_is_ostium: bool | None = ...,
+    clamp_overshoot: float = ...,
+    boundary_point_ratio: float = ...,
+    fillet_bulge: float = ...,
+    fillet_layers: int = ...,
+    seam_points_a: int = ...,
+    seam_points_b: int = ...,
+    tree: PyDiscretizedVesselTree | None = ...,
+    centerlines: Mapping[str, PyCenterline] | None = ...,
+    branch_cut_slices: dict[tuple[str, int], int] | None = ...,
+    proximal_cut_slice: int | None = ...,
+    distal_cut_slice: int | None = ...,
+) -> tuple[dict, dict[str, Any]]: ...
+def stitch_cut_targets(
+    iv_mesh: PyGeometry,
+    results: dict,
+    tree: PyDiscretizedVesselTree,
+    proximal_is_ostium: bool | None = ...,
+) -> dict[str, Any]: ...
 def discretize_vessel(
     centerline: PyCenterline,
     vertices: list[tuple[float, float, float]],
@@ -1360,9 +1555,15 @@ class PyDiscretizedBranch:
     bifurcations : dict of int to (main_ref, clock_ref, counter_clock_ref)
         Triplet on this branch where each child branch leaves it, by child
         branch id.  Its ``main_ref`` is the child's start.
+
+    A branch made by hand has no ostium and no bifurcations;
+    :meth:`PyDiscretizedVesselTree.calculate_ref_pts` computes them.
     """
 
     contours: list[PyContour]
+    def __init__(
+        self, contours: list[PyContour], parent: tuple[int, int] | None = None
+    ) -> None: ...
     @property
     def parent(self) -> tuple[int, int] | None: ...
     @property
@@ -1391,6 +1592,8 @@ class PyDiscretizedVesselTree:
         Centroid ``(x, y, z)`` of the aorta slice closest to the LCA ostium.
     spacing : float
         Arc length between cross-sections in mm.
+
+    Usually made by :func:`discretize_vessel_tree`.
     """
 
     discretized_aorta: list[PyContour]
@@ -1398,6 +1601,15 @@ class PyDiscretizedVesselTree:
     lca: dict[int, PyDiscretizedBranch]
     ao_rca: tuple[float, float, float]
     ao_lca: tuple[float, float, float]
+    def __init__(
+        self,
+        rca: dict[int, PyDiscretizedBranch],
+        lca: dict[int, PyDiscretizedBranch],
+        discretized_aorta: list[PyContour] = ...,
+        ao_rca: tuple[float, float, float] = ...,
+        ao_lca: tuple[float, float, float] = ...,
+        spacing: float = ...,
+    ) -> None: ...
     @property
     def spacing(self) -> float: ...
     def __repr__(self) -> str: ...

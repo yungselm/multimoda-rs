@@ -111,6 +111,106 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   (`extract_wall_from_frames` for the wall reference; `sync_results_to_mesh` is not needed
   where labels are vertex numbers), `morphing::scaling::morph_point`, `Display` for
   `Centerline`, and `report::python_float` / `rounded_to_cents` for numbers in messages.
+- The preparation of a stitch is computed in Rust (`src/ccta/stitching/`): the boundary rings
+  and their conditioning (`multimodars.ccta.stitching.boundary`: `order_points_list` and the
+  private functions down to `_prepare_prox_dist_boundary_pts`), the plane helpers
+  (`stitching.helpers`) and `cut_clean_ends` / `end_target` (`stitching.end_cuts`). The Python
+  modules only import or call them.
+  On the example data every function returns the same values (to 1e-12) and prints the same
+  messages, and `stitch_ccta_to_intravascular` gives the same mesh. What differs:
+  - The smoothing spline through the coronary half of an ostial ring (`"highest_z"`) is
+    computed by a port of the FITPACK routines behind `scipy.interpolate.splprep`
+    (`src/ccta/stitching/fitpack.rs`) instead of by scipy. A fit FITPACK is not content with
+    is reported as a `UserWarning` with scipy's text; scipy raised a `RuntimeWarning`.
+    `stitching.boundary` no longer imports scipy.
+  - `order_points_list` walks from the first point to its neighbour with the lower vertex
+    number. Before, the direction followed the iteration order of a Python set. The ring is
+    the same cycle from the same start. Points that are not one connected ring are still
+    ordered by angle around their middle, but may now start elsewhere or run the other way.
+  - `_densify_boundary` adds the faces of a subdivided rim in the order of the faces they
+    replace. Before, their order followed a Python set. The vertices and faces are the same,
+    in another order, so the stitched mesh is the same surface with its vertices and faces
+    numbered differently.
+  - `cut_clean_ends` cuts the rims of `results["mesh"]`, which has to be there. For results
+    that only have the flat `"boundary_points"` list it takes the rims of the mesh that hold
+    one of those points; it failed with a `StopIteration` before.
+  - The private helpers no other module used are gone from Python; they are functions of the
+    core: `_project_to_best_fit_plane`, `_project_onto_plane`, `_angle_between_planes_deg`,
+    `_write_ring_to_mesh`, `_signed_area_projected`, `_newell_normal`,
+    `_smooth_ring_laplacian`, `_even_arclength_samples`, `_flatten_smooth_respace`,
+    `_largest_circular_true_run`, `_split_ring_by_aorta_direction`,
+    `_ostium_aortic_side_points`, `_resample_open_polyline`, `_duplicate_ostium_half_offset`,
+    `_hermite_arc`, `_taper_ring_displacement`, and of `end_cuts` `_cut_end`,
+    `_branch_of_ring`, `_branch_sizes`, `_contour_plane`, `_nearest_clear_contour`.
+- The side branches are reconnected in Rust: `reconnect_side_branches`,
+  `reconnect_side_branches_report` and `side_branch_targets`
+  (`multimodars.ccta.stitching.side_branches`) call the extension, and the module no longer
+  imports scipy. On the example data the same branches are joined at the same contours, with
+  the same meshes, messages and warnings. What differs:
+  - `iv_frames`, `tree` and `centerlines` have to be the objects their type hints name
+    (`PyFrame`, `PyDiscretizedVesselTree`, `PyCenterline`). Before, anything with the same
+    attributes was taken; it is a `TypeError` now.
+  - Input that cannot work is refused before anything is cut, with a `ValueError`: fewer than
+    two frames or frames of fewer than three points, frames with different numbers of points,
+    a `max_ring_spacing_mm` that is not positive (these failed further in before), and a
+    missing centerline of a vessel that has a loose branch (a `KeyError` when that branch was
+    reached).
+  - The branch of a loose piece is the one most of its mesh vertices are labelled with.
+    Before, vertices at the same place counted once. It only matters for a mesh with
+    duplicated vertices where two branches are close to a tie.
+  - The frame nearest to a point is found by going through all frames instead of with a
+    scipy k-d tree, and the outline around a double branch is a monotone-chain convex hull
+    instead of Qhull's. The results are the same, except that of two frames at exactly the
+    same distance the first is taken, and points lying on a straight edge of the hull are
+    left out.
+  - A cut rim is carried to the wall facing along its branch's centerline. Where the
+    centerline first runs within the plane of the rim (it leaves the cut sideways), the rim
+    now faces the side the centerline ends on. Before, the side came down to the sign of a
+    singular vector, which is arbitrary.
+  - The private helpers are gone from Python, except `_branch_path`, `_sweep_ring` and
+    `_loose_pieces`, which a test and `examples/fullworkflow.py` use.
+- The stitch itself is computed in Rust: `stitch_ccta_to_intravascular` and
+  `stitch_cut_targets` (`multimodars.ccta.stitching.core`) each make one call to the
+  extension, and so does `_stitch_rings`. The clean-up of the merged mesh no longer goes
+  through trimesh and networkx: merging the vertices, dropping double and degenerate faces,
+  closing the holes of three and four edges and removing unused vertices are ports of what
+  trimesh did. On the example data every stitch gives the same mesh, points, messages and
+  errors as before, and `_stitch_rings` the same vertices and faces. What differs:
+  - A stitch no longer sets `trimesh.tol.merge = 0.001` for the rest of the Python session.
+    Vertices are still merged at three decimals. The degenerate faces of the intravascular
+    wall are now always judged with 0.001; before, the first stitch of a session used
+    trimesh's own 1e-8 there and the later ones 0.001.
+  - Without a `tree`, labels and boundary points of `results` that are no vertices of `mesh`
+    are left out of the returned dictionary, as they already were with a `tree`.
+  - Labels stay with the rim vertices the conditioning moves. Before, they were looked up by
+    coordinate afterwards and lost. It only shows for a label that holds rim vertices, e.g. a
+    rim on an off-path piece.
+  - Input that cannot work is a `ValueError`: an intravascular geometry without frames,
+    frames with different numbers of lumen points, and a fillet weight that has not one value
+    per boundary point (`_stitch_rings`). These failed further in before.
+  - With a `tree`, the coordinates in `"anomalous_points"` are plain floats instead of
+    `numpy.float64`.
+  - The private helpers `_ostium_away_direction`, `_orient_patch`, `_fillet_arc_layers` and
+    `_stitch_rings_rounded` are gone from Python; `_stitch_rings` is the extension function.
+- `multimodars.multimodars.stitch_parts` takes the arguments of
+  `stitch_ccta_to_intravascular` and returns its results together with the surfaces that
+  were merged (`"ccta"`, `"prox_patch"`, `"dist_patch"`, `"iv_wall"`, `"bridges"`).
+  `examples/visualize_stitching.py` and the fillet tests use it instead of replacing
+  functions of the Python module while a stitch runs.
+- `PyDiscretizedBranch(contours, parent=None)` and `PyDiscretizedVesselTree(rca, lca,
+  discretized_aorta=[], ao_rca=(0, 0, 0), ao_lca=(0, 0, 0), spacing=1.0)` can be made from
+  Python. Before, a tree could only come from `discretize_vessel_tree`. The tests of the side
+  branches build their trees, frames and centerlines with them instead of with stand-ins.
+- New in the core: `ccta::stitching` with `helpers`, `boundary` (the functions under their
+  Python names without the underscore, `RingPreparation`, `PreparedRings`, `TwoHalfSettings`),
+  `end_cuts` (`cut_clean_ends` on a `LabeledMesh`, `End`, `CleanEnds`, `end_target`),
+  `fitpack` (`splprep`, `SplineCurve::splev`) and `side_branches`
+  (`reconnect_side_branches_report` on a `LabeledMesh` and the lumen rings, with
+  `ReconnectSettings` and `Reconnection`; `side_branch_targets`, `loose_pieces`,
+  `branch_path`, `sweep_ring`) and `stitch` (`stitch_ccta_to_intravascular` on a
+  `LabeledMesh` with `StitchSettings`, `StitchTree`, `Stitched` and `StitchParts`;
+  `stitch_cut_targets`, `stitch_rings` with `Fillet`, `fillet_arc_layers`,
+  `ostium_away_direction`, `lumen_surface`).
 
 ## [0.14.0]
 

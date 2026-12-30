@@ -5,3 +5,4 @@ pub mod labeling;
 pub mod morphing;
 pub mod regions;
 pub mod scaling;
+pub mod stitching;

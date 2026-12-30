@@ -26,6 +26,13 @@ type PyBranches = BTreeMap<u32, Py<PyDiscretizedBranch>>;
 /// bifurcations : dict of int to tuple
 ///     Triplet on this branch where each child branch leaves it, by child
 ///     branch id. Its ``main_ref`` is the child's start.
+///
+/// A branch made by hand has no ostium and no bifurcations;
+/// :meth:`PyDiscretizedVesselTree.calculate_ref_pts` computes them.
+///
+/// Examples
+/// --------
+/// >>> side = PyDiscretizedBranch(contours, parent=(0, 5))
 #[pyclass]
 #[derive(Debug, Clone)]
 pub struct PyDiscretizedBranch {
@@ -41,6 +48,17 @@ pub struct PyDiscretizedBranch {
 
 #[pymethods]
 impl PyDiscretizedBranch {
+    #[new]
+    #[pyo3(signature = (contours, parent = None))]
+    fn new(contours: Vec<PyContour>, parent: Option<(u32, usize)>) -> Self {
+        Self {
+            contours,
+            parent,
+            ostium: None,
+            bifurcations: BTreeMap::new(),
+        }
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "DiscretizedBranch(contours={}, parent={:?}, bifurcations={:?})",
@@ -90,6 +108,15 @@ impl PyDiscretizedBranch {
 ///     Centroid of the aorta slice closest to each ostium.
 /// spacing : float
 ///     Arc length between cross-sections in mm.
+///
+/// Usually made by :func:`discretize_vessel_tree`.
+///
+/// Examples
+/// --------
+/// >>> tree = PyDiscretizedVesselTree(
+/// ...     rca={0: PyDiscretizedBranch(main), 1: PyDiscretizedBranch(side, parent=(0, 5))},
+/// ...     lca={},
+/// ... )
 #[pyclass]
 #[derive(Debug)]
 pub struct PyDiscretizedVesselTree {
@@ -109,6 +136,29 @@ pub struct PyDiscretizedVesselTree {
 
 #[pymethods]
 impl PyDiscretizedVesselTree {
+    #[new]
+    #[pyo3(signature = (
+        rca, lca, discretized_aorta = Vec::new(),
+        ao_rca = (0.0, 0.0, 0.0), ao_lca = (0.0, 0.0, 0.0), spacing = 1.0,
+    ))]
+    fn new(
+        rca: PyBranches,
+        lca: PyBranches,
+        discretized_aorta: Vec<PyContour>,
+        ao_rca: Point3D,
+        ao_lca: Point3D,
+        spacing: f64,
+    ) -> Self {
+        Self {
+            discretized_aorta,
+            rca,
+            lca,
+            ao_rca,
+            ao_lca,
+            spacing,
+        }
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "DiscretizedVesselTree(ao={}, rca_branches={:?}, lca_branches={:?})",

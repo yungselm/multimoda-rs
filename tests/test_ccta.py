@@ -46,7 +46,16 @@ import pytest
 import trimesh
 
 import multimodars as mm
-from multimodars import PyContour, PyContourPoint, PyFrame, PyGeometry
+from multimodars import (
+    PyCenterline,
+    PyCenterlinePoint,
+    PyContour,
+    PyContourPoint,
+    PyDiscretizedBranch,
+    PyDiscretizedVesselTree,
+    PyFrame,
+    PyGeometry,
+)
 from multimodars.ccta.labeling import core as labeling_core
 from multimodars.ccta._cutting import LabelledCut, cut_labelled_mesh
 from multimodars.ccta.mesh_regions import (
@@ -66,7 +75,6 @@ from multimodars.ccta.scaling import (
     scale_region_centerline_morphing,
     sync_results_to_mesh,
 )
-from multimodars.ccta.stitching import core as stitching_core
 from multimodars.ccta.stitching import (
     reconnect_side_branches,
     reconnect_side_branches_report,
@@ -102,6 +110,7 @@ from multimodars.multimodars import (
     final_reclassification,
     find_aortic_points,
     keep_largest_connected_component,
+    stitch_parts,
 )
 
 # ---------------------------------------------------------------------------
@@ -2182,19 +2191,9 @@ def _iv_frame(index: int, z: float, aortic_thickness: float | None = None) -> Py
 
 class TestStitchFilletPlacement:
     """IV vessel from an ostium at z=0 down to z=-2, with a CCTA rim at each
-    end; spies on _stitch_rings to see which seam gets the fillet."""
+    end; the two patches of the stitch show which seam gets the fillet."""
 
-    @pytest.fixture
-    def stitch_calls(self, monkeypatch):
-        calls = []
-        real = stitching_core._stitch_rings
-
-        def spy(*args, **kwargs):
-            calls.append(kwargs)
-            return real(*args, **kwargs)
-
-        monkeypatch.setattr(stitching_core, "_stitch_rings", spy)
-        return calls
+    BULGE, LAYERS = 0.3, 2
 
     def _stitch(self, **kwargs):
         geometry = PyGeometry(
@@ -2212,29 +2211,41 @@ class TestStitchFilletPlacement:
             # The ostium's rim runs over the aortic wall.
             "aorta_points": [tuple(p) for p in _ostium_circle(2.0)],
         }
-        stitching_core.stitch_ccta_to_intravascular(
+        parts = stitch_parts(
             geometry,
             mesh,
             results,
-            fillet_bulge=0.3,
+            fillet_bulge=self.BULGE,
+            fillet_layers=self.LAYERS,
             seam_points_a=1,
             seam_points_b=1,
             **kwargs,
-        )
+        )[1]
+        return parts["prox_patch"], parts["dist_patch"]
 
-    def test_only_the_ostium_half_a_is_rounded(self, stitch_calls):
-        self._stitch(prox_start_mode="highest_z")
-        prox, dist = stitch_calls
-        assert prox["fillet_bulge"] == 0.3
-        assert prox["fillet_weight"].max() == 1.0
-        assert prox["fillet_weight"].min() == 0.0
+    def test_only_the_ostium_half_a_is_rounded(self):
+        prox, dist = self._stitch(prox_start_mode="highest_z")
+        # The boundary ring, a ring per fillet layer and the IV ring.
+        n = len(prox.vertices) // (self.LAYERS + 2)
+        assert len(prox.vertices) == (self.LAYERS + 2) * n
+        rings = np.asarray(prox.vertices).reshape(self.LAYERS + 2, n, 3)
+        chord = rings[-1] - rings[0]
+        length = np.linalg.norm(chord, axis=1)
+        # How far the first layer lies off each straight strut.
+        off = rings[1] - rings[0] - chord / (self.LAYERS + 1)
+        full = np.sin(np.pi / (self.LAYERS + 1)) * self.BULGE * length
+        weight = np.linalg.norm(off, axis=1) / full
+        assert weight.max() == pytest.approx(1.0)
+        assert weight.min() == pytest.approx(0.0, abs=1e-9)
         # Away from the rest of the vessel, which runs down to z=-2.
-        np.testing.assert_allclose(prox["fillet_direction"], [0.0, 0.0, 1.0], atol=1e-9)
-        assert dist.get("fillet_bulge", 0.0) == 0.0
+        assert (off[weight > 0.5, 2] > 0.0).all()
+        # The distal seam is a direct strip.
+        assert len(dist.vertices) == 2 * n
 
-    def test_no_fillet_without_the_two_half_ostium(self, stitch_calls, capsys):
-        self._stitch()
-        assert all(call.get("fillet_bulge", 0.0) == 0.0 for call in stitch_calls)
+    def test_no_fillet_without_the_two_half_ostium(self, capsys):
+        prox, dist = self._stitch()
+        assert len(prox.vertices) == len(dist.vertices)
+        assert len(prox.faces) == len(prox.vertices)
         assert "fillet_bulge only rounds" in capsys.readouterr().out
 
 
@@ -3729,11 +3740,44 @@ def _branch_contour(x, radius, z=5.0, n=40, y=0.0):
     )
 
 
-def _fake_centerline(points):
-    """Stand-in for a PyCenterline whose every branch is *points*."""
-    pts = [tuple(map(float, p)) for p in points]
-    return SimpleNamespace(
-        get_branch=lambda branch_id: SimpleNamespace(points_as_tuples=lambda: pts)
+def _branch_centerline(branches):
+    """PyCenterline of *branches*: the points of each by branch id."""
+    return PyCenterline(
+        [
+            PyCenterlinePoint(
+                PyContourPoint(
+                    frame_index=i,
+                    point_index=0,
+                    x=float(p[0]),
+                    y=float(p[1]),
+                    z=float(p[2]),
+                    aortic=False,
+                ),
+                (0.0, 0.0, 0.0),
+                branch_id,
+            )
+            for branch_id, points in branches.items()
+            for i, p in enumerate(points)
+        ]
+    )
+
+
+def _lumen_frame(k, ring):
+    """PyFrame *k* with the lumen points *ring*."""
+    lumen = PyContour(
+        id=k,
+        original_frame=k,
+        points=[
+            PyContourPoint(frame_index=k, point_index=i, x=x, y=y, z=z, aortic=False)
+            for i, (x, y, z) in enumerate(ring)
+        ],
+        centroid=tuple(np.mean(ring, axis=0)),
+        aortic_thickness=None,
+        pulmonary_thickness=None,
+        kind="Lumen",
+    )
+    return PyFrame(
+        id=k, centroid=lumen.centroid, lumen=lumen, extras={}, reference_point=None
     )
 
 
@@ -3749,11 +3793,7 @@ class TestReconnectSideBranches:
         iv_v, iv_f = _tube(
             self.R_IV, (0, 0, 0), (0, 0, 1), 10.0, n_around=100, step=1.0
         )
-        frames = []
-        for k in range(11):
-            ring = [tuple(p) for p in iv_v[k * 100 : (k + 1) * 100]]
-            lumen = SimpleNamespace(points=ring, points_as_tuples=lambda r=ring: r)
-            frames.append(SimpleNamespace(centroid=(0.0, 0.0, float(k)), lumen=lumen))
+        frames = [_lumen_frame(k, iv_v[k * 100 : (k + 1) * 100]) for k in range(11)]
         iv_mesh = trimesh.Trimesh(iv_v, iv_f, process=False)
 
         br_v, br_f = _tube(
@@ -3778,15 +3818,15 @@ class TestReconnectSideBranches:
             _branch_contour(x, r_branch, z=z)
             for x in np.arange(first_x, start + 7.0, 1.0)
         ]
-        tree = SimpleNamespace(
+        tree = PyDiscretizedVesselTree(
             rca={
-                0: SimpleNamespace(parent=None, contours=[]),
-                3: SimpleNamespace(parent=(0, 5), contours=contours),
+                0: PyDiscretizedBranch([]),
+                3: PyDiscretizedBranch(contours, parent=(0, 5)),
             },
             lca={},
         )
         centerline = [(x, 0.0, z) for x in np.arange(0.0, start + 7.0, 0.5)]
-        self.centerlines = {"rca": _fake_centerline(centerline)}
+        self.centerlines = {"rca": _branch_centerline({3: centerline})}
         return ccta, iv_mesh, frames, results, tree
 
     def _reconnect(self, ccta, iv_mesh, frames, results, tree, **kwargs):
@@ -3877,7 +3917,7 @@ class TestReconnectSideBranches:
             p for p in results["rca_branches"][3] if p[0] >= 2.4
         ]
         results["rca_branches"][7] = child
-        tree.rca[7] = SimpleNamespace(parent=(3, 0), contours=[])
+        tree.rca = {**tree.rca, 7: PyDiscretizedBranch([], parent=(3, 0))}
         with pytest.warns(UserWarning, match="would cut off RCA branch 7"):
             _, _, patches = self._reconnect(ccta, iv_mesh, frames, results, tree)
         assert patches == []
@@ -3914,21 +3954,15 @@ class TestReconnectSideBranches:
                 4: [tuple(p) for p in vb],
             },
         }
-        tree = SimpleNamespace(
+        tree = PyDiscretizedVesselTree(
             rca={
-                0: SimpleNamespace(parent=None, contours=[]),
-                3: SimpleNamespace(parent=(0, 5), contours=contours[3]),
-                4: SimpleNamespace(parent=(0, 5), contours=contours[4]),
+                0: PyDiscretizedBranch([]),
+                3: PyDiscretizedBranch(contours[3], parent=(0, 5)),
+                4: PyDiscretizedBranch(contours[4], parent=(0, 5)),
             },
             lca={},
         )
-        self.centerlines = {
-            "rca": SimpleNamespace(
-                get_branch=lambda b: SimpleNamespace(
-                    points_as_tuples=lambda: [tuple(map(float, p)) for p in lines[b]]
-                )
-            )
-        }
+        self.centerlines = {"rca": _branch_centerline(lines)}
         return ccta, iv_mesh, frames, results, tree
 
     def test_double_branch_joined_through_one_hole(self, capsys):
@@ -4013,8 +4047,13 @@ class TestReconnectSideBranches:
         # The centerline drops by 1 mm between contour 0 (x = 2.5) and the
         # tube axis, so the imprint lies lower than the branch.
         self.centerlines = {
-            "rca": _fake_centerline(
-                [(x, 0.0, 5.0 - max(0.0, 2.5 - x) * 0.4) for x in np.arange(0, 8, 0.5)]
+            "rca": _branch_centerline(
+                {
+                    3: [
+                        (x, 0.0, 5.0 - max(0.0, 2.5 - x) * 0.4)
+                        for x in np.arange(0, 8, 0.5)
+                    ]
+                }
             )
         }
         _, _, patches = self._reconnect(ccta, iv_mesh, frames, results, tree)
@@ -4050,7 +4089,7 @@ class TestReconnectSideBranches:
                 for x in np.arange(0, 8, 1.0)
             ]
         )
-        self.centerlines = {"rca": _fake_centerline(cl)}
+        self.centerlines = {"rca": _branch_centerline({3: cl})}
         new_ccta, new_iv, patches = self._reconnect(
             ccta, iv_mesh, frames, results, tree, cut_slices={("rca", 3): 3}
         )
@@ -4136,11 +4175,7 @@ class TestReconnectCloseSideBranches:
         iv_v, iv_f = _tube(
             self.R_IV, (0, 0, 0), (0, 0, 1), 10.0, n_around=100, step=1.0
         )
-        frames = []
-        for k in range(11):
-            ring = [tuple(p) for p in iv_v[k * 100 : (k + 1) * 100]]
-            lumen = SimpleNamespace(points=ring, points_as_tuples=lambda r=ring: r)
-            frames.append(SimpleNamespace(centroid=(0.0, 0.0, float(k)), lumen=lumen))
+        frames = [_lumen_frame(k, iv_v[k * 100 : (k + 1) * 100]) for k in range(11)]
         iv_mesh = trimesh.Trimesh(iv_v, iv_f, process=False)
 
         # Fine enough to stay the largest piece next to two joined branches.
@@ -4148,7 +4183,7 @@ class TestReconnectCloseSideBranches:
         body.apply_translation((0.0, 30.0, 0.0))
         tubes, nodes, cls, labels = (
             [],
-            {0: SimpleNamespace(parent=None, contours=[])},
+            {0: PyDiscretizedBranch([])},
             {},
             {},
         )
@@ -4156,14 +4191,14 @@ class TestReconnectCloseSideBranches:
             v, f = _tube(self.R_BRANCH, (1.0, y, z), (1, 0, 0), 7.0, closed_end=True)
             tubes.append(trimesh.Trimesh(v, f, process=False))
             labels[branch_id] = [tuple(p) for p in v]
-            nodes[branch_id] = SimpleNamespace(
-                parent=(0, 5),
-                contours=[
+            nodes[branch_id] = PyDiscretizedBranch(
+                [
                     _branch_contour(x, self.R_BRANCH, z=z, y=y)
                     for x in np.arange(2.5, 8.0, 1.0)
                 ],
+                parent=(0, 5),
             )
-            cls[branch_id] = [tuple(map(float, p)) for p in centerline]
+            cls[branch_id] = centerline
         branch_mesh = trimesh.util.concatenate(tubes)
         if joined:
             n0 = len(tubes[0].vertices)
@@ -4177,12 +4212,8 @@ class TestReconnectCloseSideBranches:
             "off_path_points": [p for pts in labels.values() for p in pts],
             "rca_branches": {0: [tuple(p) for p in body.vertices], **labels},
         }
-        tree = SimpleNamespace(rca=nodes, lca={})
-        centerlines = {
-            "rca": SimpleNamespace(
-                get_branch=lambda b: SimpleNamespace(points_as_tuples=lambda: cls[b])
-            )
-        }
+        tree = PyDiscretizedVesselTree(rca=nodes, lca={})
+        centerlines = {"rca": _branch_centerline(cls)}
         return ccta, iv_mesh, frames, results, tree, centerlines
 
     @staticmethod
