@@ -14,8 +14,8 @@ use multimodars::ccta::stitching::boundary::{self, RingPreparation, TwoHalfSetti
 use multimodars::ccta::stitching::end_cuts::{self, End};
 use multimodars::ccta::stitching::helpers::{self, Point};
 use multimodars::ccta::stitching::side_branches::{self, ReconnectSettings};
-use multimodars::ccta::stitching::stitch::{self, Fillet, StitchSettings, StitchTree};
-use multimodars::types::native::{Centerline, ContourPoint};
+use multimodars::ccta::stitching::stitch::{self, Fillet, StitchSettings, StitchTree, Stitched};
+use multimodars::types::native::{Centerline, ContourPoint, DiscretizedVesselTree};
 use nalgebra::Vector3;
 use pyo3::exceptions::{PyIndexError, PyKeyError, PyValueError};
 use pyo3::prelude::*;
@@ -194,6 +194,144 @@ fn chosen_slices(cut_slices: Option<&Bound<'_, PyAny>>) -> PyResult<BTreeMap<(Ve
         }
     }
     Ok(chosen)
+}
+
+/// The tree a stitch reconnects side branches with, the centerlines it was discretized with
+/// and the contours chosen for its branches, as the core takes them.
+pub(super) struct TreeInput {
+    pub tree: Option<DiscretizedVesselTree>,
+    pub centerlines: BTreeMap<Vessel, Centerline>,
+    pub branch_cut_slices: BTreeMap<(Vessel, u32), i64>,
+}
+
+impl TreeInput {
+    /// Without a tree the centerlines and the chosen contours are not looked at. A tree
+    /// without centerlines is a `ValueError`.
+    pub(super) fn new(
+        py: Python<'_>,
+        tree: Option<&PyRef<'_, PyDiscretizedVesselTree>>,
+        centerlines: Option<&Bound<'_, PyAny>>,
+        branch_cut_slices: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let tree = tree.map(|tree| tree.to_native(py)).transpose()?;
+        let centerlines = centerlines.filter(|given| !given.is_none());
+        let (centerlines, branch_cut_slices) = match (&tree, centerlines) {
+            (Some(_), None) => {
+                return Err(PyValueError::new_err(
+                    "reconnecting side branches with a tree needs the vessel centerlines \
+                     (centerlines={\"rca\": rca_cl, \"lca\": lca_cl})",
+                ));
+            }
+            (Some(_), Some(given)) => (
+                native_centerlines(given)?,
+                chosen_slices(branch_cut_slices)?,
+            ),
+            (None, _) => (BTreeMap::new(), BTreeMap::new()),
+        };
+        Ok(Self {
+            tree,
+            centerlines,
+            branch_cut_slices,
+        })
+    }
+}
+
+/// `results` with the mesh, labels and rims a stitch of `results["mesh"]` works on, and how
+/// its rims are stored. With a tree the rims are read like [`labeled_with_rims`] reads them,
+/// without one like [`rings_of`].
+pub(super) fn stitch_labels(
+    results: &Bound<'_, PyDict>,
+    with_tree: bool,
+) -> PyResult<(LabeledMesh, Rings)> {
+    if with_tree {
+        return labeled_with_rims(results);
+    }
+    let (mut labeled, rings) = labeled_mesh_with_rings(results)?;
+    let lookup = VertexLookup::new(&labeled.mesh);
+    labeled.rims = rings_of(results, || Ok(labeled.mesh.clone()))?
+        .iter()
+        .map(|ring| {
+            ring.iter()
+                .filter_map(|p| lookup.vertex((p.x, p.y, p.z)))
+                .collect()
+        })
+        .collect();
+    Ok((labeled, rings))
+}
+
+/// What a stitch returns to Python: the results with the stitched mesh, and the surfaces it
+/// was merged from.
+///
+/// `results` and `labeled` are what was stitched, `rings` how the rims of `results` are
+/// stored, given for a stitch with a tree. Results whose ends were cut are a copy with the
+/// cut mesh's labels and rims; otherwise `results` itself is updated.
+pub(super) fn stitched_results<'py>(
+    py: Python<'py>,
+    results: &Bound<'py, PyDict>,
+    labeled: &LabeledMesh,
+    rings: Option<&Rings>,
+    stitched: &Stitched,
+    with_tree: bool,
+) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
+    let updated = match (&stitched.cut, rings) {
+        (Some(cut), Some(rings)) => rings.trimmed(results, labeled, cut)?,
+        _ => results.clone(),
+    };
+    if !stitched.dropped.is_empty() {
+        drop_points(&updated, &tuples(&stitched.dropped))?;
+    }
+    updated.set_item(
+        "prox_boundary_points",
+        tuples(&stitched.prox_boundary_points),
+    )?;
+    updated.set_item(
+        "dist_boundary_points",
+        tuples(&stitched.dist_boundary_points),
+    )?;
+    let iv_points = PyList::new(py, tuples(&stitched.iv_points))?;
+    updated.set_item("anomalous_points", &iv_points)?;
+    let under = |key: &str| {
+        updated
+            .get_item(key)?
+            .ok_or_else(|| PyKeyError::new_err(key.to_string()))
+    };
+    let rca_points = iv_points
+        .as_any()
+        .add(under("distal_points")?)?
+        .add(under("proximal_points")?)?;
+    updated.set_item("rca_points", rca_points)?;
+    updated.set_item("mesh", trimesh(py, &stitched.mesh)?)?;
+    if with_tree {
+        let cut_slices = PyDict::new(py);
+        for end in [End::Distal, End::Proximal] {
+            if let Some(slice) = stitched.clean_ends.get(&end) {
+                cut_slices.set_item(end.name(), slice)?;
+            }
+        }
+        for ((vessel, branch_id), slice) in &stitched.branch_cut_slices {
+            cut_slices.set_item((vessel.name(), *branch_id), *slice)?;
+        }
+        updated.set_item("cut_slices", cut_slices)?;
+        let not_reconnected = PyDict::new(py);
+        for ((vessel, branch_id), reason) in &stitched.not_reconnected {
+            not_reconnected.set_item((vessel.name(), *branch_id), reason)?;
+        }
+        updated.set_item("not_reconnected", not_reconnected)?;
+    }
+
+    let parts = PyDict::new(py);
+    parts.set_item("ccta", trimesh(py, &stitched.parts.ccta)?)?;
+    parts.set_item("prox_patch", trimesh(py, &stitched.parts.prox_patch)?)?;
+    parts.set_item("dist_patch", trimesh(py, &stitched.parts.dist_patch)?)?;
+    parts.set_item("iv_wall", trimesh(py, &stitched.parts.iv_wall)?)?;
+    let bridges = stitched
+        .parts
+        .bridges
+        .iter()
+        .map(|bridge| trimesh(py, bridge))
+        .collect::<PyResult<Vec<_>>>()?;
+    parts.set_item("bridges", bridges)?;
+    Ok((updated, parts))
 }
 
 // ---------------------------------------------------------------------------
@@ -1463,21 +1601,11 @@ pub fn stitch_parts<'py>(
     proximal_cut_slice: Option<i64>,
     distal_cut_slice: Option<i64>,
 ) -> PyResult<(Bound<'py, PyDict>, Bound<'py, PyDict>)> {
-    let native_tree = tree.as_ref().map(|tree| tree.to_native(py)).transpose()?;
-    let centerlines = centerlines.filter(|given| !given.is_none());
-    let (native, branch_cut_slices) = match (&native_tree, centerlines) {
-        (Some(_), None) => {
-            return Err(PyValueError::new_err(
-                "reconnecting side branches with a tree needs the vessel centerlines \
-                 (centerlines={\"rca\": rca_cl, \"lca\": lca_cl})",
-            ));
-        }
-        (Some(_), Some(given)) => (
-            native_centerlines(given)?,
-            chosen_slices(branch_cut_slices)?,
-        ),
-        (None, _) => (BTreeMap::new(), BTreeMap::new()),
-    };
+    let TreeInput {
+        tree: native_tree,
+        centerlines: native,
+        branch_cut_slices,
+    } = TreeInput::new(py, tree.as_ref(), centerlines, branch_cut_slices)?;
     let by_vessel: BTreeMap<Vessel, &Centerline> = native.iter().map(|(v, c)| (*v, c)).collect();
     let with_tree = native_tree.as_ref().map(|tree| StitchTree {
         tree,
@@ -1529,67 +1657,14 @@ pub fn stitch_parts<'py>(
     );
     let stitched = report.finish(stitched)?;
 
-    // Results whose ends were cut are a copy with the cut mesh's labels and rims; otherwise
-    // the dictionary that was given is updated.
-    let updated = match (&stitched.cut, &rings) {
-        (Some(cut), Some(rings)) => rings.trimmed(results, &labeled, cut)?,
-        _ => results.clone(),
-    };
-    if !stitched.dropped.is_empty() {
-        drop_points(&updated, &tuples(&stitched.dropped))?;
-    }
-    updated.set_item(
-        "prox_boundary_points",
-        tuples(&stitched.prox_boundary_points),
-    )?;
-    updated.set_item(
-        "dist_boundary_points",
-        tuples(&stitched.dist_boundary_points),
-    )?;
-    let iv_points = PyList::new(py, tuples(&stitched.iv_points))?;
-    updated.set_item("anomalous_points", &iv_points)?;
-    let under = |key: &str| {
-        updated
-            .get_item(key)?
-            .ok_or_else(|| PyKeyError::new_err(key.to_string()))
-    };
-    let rca_points = iv_points
-        .as_any()
-        .add(under("distal_points")?)?
-        .add(under("proximal_points")?)?;
-    updated.set_item("rca_points", rca_points)?;
-    updated.set_item("mesh", trimesh(py, &stitched.mesh)?)?;
-    if with_tree.is_some() {
-        let cut_slices = PyDict::new(py);
-        for end in [End::Distal, End::Proximal] {
-            if let Some(slice) = stitched.clean_ends.get(&end) {
-                cut_slices.set_item(end.name(), slice)?;
-            }
-        }
-        for ((vessel, branch_id), slice) in &stitched.branch_cut_slices {
-            cut_slices.set_item((vessel.name(), *branch_id), *slice)?;
-        }
-        updated.set_item("cut_slices", cut_slices)?;
-        let not_reconnected = PyDict::new(py);
-        for ((vessel, branch_id), reason) in &stitched.not_reconnected {
-            not_reconnected.set_item((vessel.name(), *branch_id), reason)?;
-        }
-        updated.set_item("not_reconnected", not_reconnected)?;
-    }
-
-    let parts = PyDict::new(py);
-    parts.set_item("ccta", trimesh(py, &stitched.parts.ccta)?)?;
-    parts.set_item("prox_patch", trimesh(py, &stitched.parts.prox_patch)?)?;
-    parts.set_item("dist_patch", trimesh(py, &stitched.parts.dist_patch)?)?;
-    parts.set_item("iv_wall", trimesh(py, &stitched.parts.iv_wall)?)?;
-    let bridges = stitched
-        .parts
-        .bridges
-        .iter()
-        .map(|bridge| trimesh(py, bridge))
-        .collect::<PyResult<Vec<_>>>()?;
-    parts.set_item("bridges", bridges)?;
-    Ok((updated, parts))
+    stitched_results(
+        py,
+        results,
+        &labeled,
+        rings.as_ref(),
+        &stitched,
+        with_tree.is_some(),
+    )
 }
 
 /// What the stitch with *tree* would cut, to choose its contours before

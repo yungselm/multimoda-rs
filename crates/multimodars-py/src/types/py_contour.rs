@@ -314,6 +314,20 @@ pub enum PyContourType {
     Wall,
 }
 
+impl PyContourType {
+    /// The contour types of an argument that was left out or given as `None`: lumen, catheter
+    /// and wall.
+    pub fn given_or_default(given: Option<Vec<PyContourType>>) -> Vec<PyContourType> {
+        given.unwrap_or_else(|| {
+            vec![
+                PyContourType::Lumen,
+                PyContourType::Catheter,
+                PyContourType::Wall,
+            ]
+        })
+    }
+}
+
 #[pymethods]
 impl PyContourType {
     #[new]

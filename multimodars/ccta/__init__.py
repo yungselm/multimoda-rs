@@ -7,10 +7,16 @@ import numpy as np
 import trimesh
 
 from ..io.write_geometries import export_section_stl as export_section_stl
-from . import centerline_prep, labeling, mesh_regions, scaling, stitching
+from ..multimodars import create_wall_mesh as _create_wall_mesh
+from ..multimodars import label as _label
+from ..multimodars import scale as _scale
+from ..multimodars import stitch as _stitch
+from . import centerline_prep as centerline_prep
 from . import debug_plots as debug_plots
-from . import postprocessing as _postprocessing
-from ..multimodars import vessel_of_centerline as _vessel_of_centerline
+from . import labeling as labeling
+from . import mesh_regions as mesh_regions
+from . import scaling as scaling
+from . import stitching as stitching
 
 if TYPE_CHECKING:
     from ..multimodars import (
@@ -110,7 +116,8 @@ def label(
         face lookup.  Default is ``1e-6``.
     control_plot : bool, optional
         When ``True`` opens an interactive 3-D scene showing the labelled mesh
-        after processing.  Default is ``True``.
+        after all labelling steps, with the oriented centerlines.  Default is
+        ``True``.
     branch_id : int, optional
         Branch of the acute-takeoff vessel the frames are aligned to. Default
         ``0``, the main vessel.
@@ -133,46 +140,42 @@ def label(
 
     Raises
     ------
-    Exception
-        Re-raises any error that occurs while reading the mesh or centerline
-        files, after printing a descriptive message.
+    FileNotFoundError
+        If the mesh file or a centerline file does not exist.
+    ValueError
+        If the mesh or a centerline cannot be read, or a labelling step fails
+        (with an acute takeoff, for example, when *aligned_frames* is empty).
     """
-    # Resolve and orient centerlines once, locally, so the same oriented objects
-    # can be passed both to `label_geometry` (which uses them as-is) and to
-    # `label_anomalous_region` below — `label_geometry` no longer returns
-    # centerlines, so it can't hand them back.
-    ao_cl = centerline_prep.load_centerline(path_centerline_aorta, "Aorta")
-    ao_cl = ao_cl.orient_by_max_z()
-    rca_cl = centerline_prep.load_centerline(path_centerline_rca, "RCA")
-    rca_cl = rca_cl.orient_to_reference(ao_cl)
-    lca_cl = centerline_prep.load_centerline(path_centerline_lca, "LCA")
-    lca_cl = lca_cl.orient_to_reference(ao_cl)
-
-    results = labeling.label_geometry(
-        path_ccta_geometry=path_ccta_geometry,
-        centerline_aorta=ao_cl,
-        centerline_rca=rca_cl,
-        centerline_lca=lca_cl,
-        acute_takeoff_rca=acute_takeoff_rca,
-        acute_takeoff_lca=acute_takeoff_lca,
-        range_mm_takeoff_rca=range_mm_takeoff_rca,
-        range_mm_takeoff_lca=range_mm_takeoff_lca,
-        step_size_mm=step_size_mm,
-        bounding_sphere_radius_mm_rca=bounding_sphere_radius_mm_rca,
-        bounding_sphere_radius_mm_lca=bounding_sphere_radius_mm_lca,
-        tolerance_float=tolerance_float,
-        control_plot=control_plot,
+    results, ao_cl, rca_cl, lca_cl = _label(
+        path_ccta_geometry,
+        path_centerline_aorta,
+        path_centerline_rca,
+        path_centerline_lca,
+        aligned_frames,
+        acute_takeoff_rca,
+        acute_takeoff_lca,
+        range_mm_takeoff_rca,
+        range_mm_takeoff_lca,
+        step_size_mm,
+        bounding_sphere_radius_mm_rca,
+        bounding_sphere_radius_mm_lca,
+        tolerance_float,
+        branch_id,
     )
 
-    results = labeling.label_branches(rca_cl, results, vessel="rca")
-    results = labeling.label_branches(lca_cl, results, vessel="lca")
-
-    if acute_takeoff_rca or acute_takeoff_lca:
-        results = labeling.label_anomalous_region(
-            centerline=rca_cl if acute_takeoff_rca else lca_cl,
-            frames=aligned_frames,
-            results=results,
-            branch_id=branch_id,
+    if control_plot:
+        debug_plots.plot_results_key(
+            results,
+            aorta_points=True,
+            rca_points=True,
+            lca_points=True,
+            rca_removed_points=True,
+            proximal_points=True,
+            distal_points=False,
+            anomalous_points=False,
+            cl_rca=rca_cl,
+            cl_lca=lca_cl,
+            cl_aorta=ao_cl,
         )
 
     return results
@@ -198,9 +201,8 @@ def scale(
        :func:`scaling.scale_region_centerline_morphing`, which displaces
        each vertex radially around its labelled branch of the centerline
        (``"rca_branches"`` / ``"lca_branches"``, when present).
-    4. After each aortic/proximal scaling step,
-       :func:`scaling.sync_results_to_mesh` remaps all coordinate lists
-       in *results* to the updated vertex positions.
+    4. All coordinate lists in *results* are remapped to the scaled vertex
+       positions, as :func:`scaling.sync_results_to_mesh` does.
 
     Only the pullback branch is scaled: branches off the pullback path
     (``"off_path_points"``) keep their size.  To scale them too, call
@@ -232,52 +234,17 @@ def scale(
     -------
     dict
         Updated *results* with ``"mesh"`` replaced by the fully scaled mesh
-        and all coordinate lists remapped to the new vertex positions.
+        and all coordinate lists remapped to the new vertex positions. The
+        dictionary passed in is left as it was.
+
+    Raises
+    ------
+    KeyError
+        If *results* lacks ``"mesh"`` or one of the labels listed above.
+    ValueError
+        If a scaling factor cannot be found from *aligned_frames*.
     """
-    prox_scaling, distal_scaling = scaling.find_distal_and_proximal_scaling(
-        frames=aligned_frames,
-        centerline=cl_vessel,
-        results=results,
-    )
-
-    aortic_scaling = scaling.find_aorta_scaling(
-        frames=aligned_frames,
-        cl_aorta=cl_aorta,
-        results=results,
-    )
-
-    # Read per call: every sync_results_to_mesh moves the labels with the mesh.
-    labels_key = f"{_vessel_of_centerline(results, cl_vessel)}_branches"
-
-    scaled_distal = scaling.scale_region_centerline_morphing(
-        mesh=results["mesh"],
-        region_points=results["distal_points"],
-        centerline=cl_vessel,
-        radius_adjustment_mm=distal_scaling,
-        branch_points=results.get(labels_key),
-    )
-    results = scaling.sync_results_to_mesh(results, results["mesh"], scaled_distal)
-
-    scaled_distal_aortic = scaling.scale_region_centerline_morphing(
-        mesh=results["mesh"],
-        region_points=results["aorta_points"] + results["rca_removed_points"],
-        centerline=cl_aorta,
-        radius_adjustment_mm=aortic_scaling,
-    )
-    results = scaling.sync_results_to_mesh(
-        results, results["mesh"], scaled_distal_aortic
-    )
-
-    scaled_proximal = scaling.scale_region_centerline_morphing(
-        mesh=results["mesh"],
-        region_points=results["proximal_points"],
-        centerline=cl_vessel,
-        radius_adjustment_mm=prox_scaling,
-        branch_points=results.get(labels_key),
-    )
-    results = scaling.sync_results_to_mesh(results, results["mesh"], scaled_proximal)
-
-    return results
+    return _scale(results, cl_vessel, cl_aorta, aligned_frames)
 
 
 def stitch(
@@ -358,30 +325,18 @@ def stitch(
         Stitched results dictionary with the same structure as *results*, where
         ``"mesh"`` is the stitched, hole-filled surface.
     """
-    if region_remove is None:
-        region_remove = ["anomalous_points", "proximal_points"]
-    # Cutting a segment out of the vessel opens a rim at each end, and the
-    # stitch needs both as separate rings.
-    updated_results = mesh_regions.remove_labeled_points_from_mesh(
-        results, region_remove, target_boundaries=2
-    )
-
-    stitched = stitching.stitch_ccta_to_intravascular(
+    return _stitch(
+        results,
         geometry,
-        updated_results["mesh"],
-        updated_results,
-        prox_start_mode=prox_start_mode,
-        dist_start_mode=dist_start_mode,
-        tree=tree,
-        centerlines=centerlines,
-        branch_cut_slices=branch_cut_slices,
-        proximal_cut_slice=proximal_cut_slice,
-        distal_cut_slice=distal_cut_slice,
+        region_remove,
+        prox_start_mode,
+        dist_start_mode,
+        tree,
+        centerlines,
+        branch_cut_slices,
+        proximal_cut_slice,
+        distal_cut_slice,
     )
-
-    stitched["mesh"] = _postprocessing.manual_hole_fill(stitched["mesh"])
-
-    return stitched
 
 
 def create_wall_mesh(
@@ -397,58 +352,43 @@ def create_wall_mesh(
     directly the best scaling for aorta (for coronary artery anomalies), by finding the distance
     between aortic wall and the reference point on the coronary or by directly providing a scaling factor
     for coronarie sand aorta.
-    ...
+
+    The wall is built from three parts of the labelled mesh, each scaled
+    radially around its own centerline and then put together into one mesh:
+    the aorta (``"aorta_points"``, ``"rca_removed_points"`` and
+    ``"lca_removed_points"``, with the ostia closed) and the two coronaries
+    (``"rca_points"``, ``"lca_points"``).
+
+    Parameters
+    ----------
+    frames : list of PyFrame or None
+        Aligned intravascular frames. When given, the aortic scaling is found
+        from them with :func:`scaling.find_aortic_wall_scaling` and
+        *aortic_scaling* is not used.
+    cl_aorta, cl_rca, cl_lca : PyCenterline
+        Centerline each part is scaled around.
+    results : dict
+        Labelled results dictionary (output of :func:`label`).
+    aortic_scaling : float, optional
+        Radial adjustment of the aorta in mm, used when *frames* is ``None``.
+    coronary_scaling : float, optional
+        Radial adjustment of both coronaries in mm, the wall thickness.
+        Default is ``1.0``.
+
+    Returns
+    -------
+    dict
+        *results* itself, with ``"mesh"`` replaced by the wall mesh. The point
+        lists are not changed, so they still describe the mesh before.
+
+    Raises
+    ------
+    ValueError
+        If neither *frames* nor *aortic_scaling* is given, or the aortic
+        scaling cannot be found from *frames*.
+    KeyError
+        If *results* lacks ``"mesh"`` or a label a part is built from.
     """
-    if frames is None and aortic_scaling is None:
-        raise ValueError("Either provide frames or aortic scaling")
-
-    scaling_factor = 0.0
-
-    if frames is not None:
-        ao_scaling = scaling.find_aortic_wall_scaling(
-            frames=frames,
-            cl_aorta=cl_aorta,
-            results=results,
-        )
-        scaling_factor = ao_scaling
-    else:
-        assert aortic_scaling is not None
-        scaling_factor = aortic_scaling
-
-    # Extract aorta sub-mesh, fill ostia holes, then scale the closed aorta directly
-    sub_mesh_dict = mesh_regions.keep_labeled_points_from_mesh(
-        results, ["aorta_points", "rca_removed_points", "lca_removed_points"]
+    return _create_wall_mesh(
+        frames, cl_aorta, cl_rca, cl_lca, results, aortic_scaling, coronary_scaling
     )
-    sub_mesh = sub_mesh_dict["mesh"]
-    sub_mesh_filled = _postprocessing.manual_hole_fill(sub_mesh)
-    filled_vertices = [
-        (float(p[0]), float(p[1]), float(p[2])) for p in sub_mesh_filled.vertices
-    ]
-
-    scaled_aorta = scaling.scale_region_centerline_morphing(
-        mesh=sub_mesh_filled,
-        region_points=filled_vertices,
-        centerline=cl_aorta,
-        radius_adjustment_mm=scaling_factor,
-    )
-
-    # Extract and scale each coronary sub-mesh independently
-    rca_sub_dict = mesh_regions.keep_labeled_points_from_mesh(results, ["rca_points"])
-    scaled_rca = scaling.scale_region_centerline_morphing(
-        mesh=rca_sub_dict["mesh"],
-        region_points=rca_sub_dict["rca_points"],
-        centerline=cl_rca,
-        radius_adjustment_mm=coronary_scaling,
-    )
-
-    lca_sub_dict = mesh_regions.keep_labeled_points_from_mesh(results, ["lca_points"])
-    scaled_lca = scaling.scale_region_centerline_morphing(
-        mesh=lca_sub_dict["mesh"],
-        region_points=lca_sub_dict["lca_points"],
-        centerline=cl_lca,
-        radius_adjustment_mm=coronary_scaling,
-    )
-
-    results["mesh"] = trimesh.util.concatenate([scaled_aorta, scaled_rca, scaled_lca])
-
-    return results

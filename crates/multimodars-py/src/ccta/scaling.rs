@@ -53,7 +53,7 @@ fn labelled_points(results: &Bound<'_, PyDict>, key: &str) -> PyResult<Vec<Point
     points_of(&points)
 }
 
-fn native_frames(frames: &[PyFrame]) -> PyResult<Vec<Frame>> {
+pub(super) fn native_frames(frames: &[PyFrame]) -> PyResult<Vec<Frame>> {
     frames.iter().map(PyFrame::to_rust_frame).collect()
 }
 

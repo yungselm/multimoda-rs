@@ -15,7 +15,31 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(load_centerline, m)?)?;
     m.add_function(wrap_pyfunction!(prepare_centerline, m)?)?;
     m.add_function(wrap_pyfunction!(numpy_to_centerline, m)?)?;
+    m.add_function(wrap_pyfunction!(find_sharp_angles, m)?)?;
     Ok(())
+}
+
+/// Find the sharp angles of a centerline branch and say how many there are.
+///
+/// The computation behind :func:`multimodars.find_sharp_angles`, which documents
+/// the parameters.
+#[pyfunction]
+#[pyo3(signature = (cl, branch_id, cos_threshold = 0.0))]
+fn find_sharp_angles(
+    py: Python<'_>,
+    cl: PyRef<'_, PyCenterline>,
+    branch_id: u32,
+    cos_threshold: f64,
+) -> PyResult<Vec<usize>> {
+    let mut report = PyReport::new(py);
+    let positions = cl
+        .to_rust_centerline()
+        .find_sharp_angles(branch_id, cos_threshold);
+    report.info(&format!(
+        "Branch {branch_id}: {} sharp angle(s) at point_index {positions:?}",
+        positions.len()
+    ));
+    report.finish(Ok(positions))
 }
 
 /// The rows of an ``(N, 3)`` array, read with ``numpy.asarray(arr, dtype=float)``.

@@ -717,7 +717,7 @@ class PyInputData:
 def from_file_full(
     input_path_ab: str,
     input_path_cd: str,
-    labels: list[str] = ...,
+    labels: list[str] | None = ...,
     step_rotation_deg: float = ...,
     range_rotation_deg: float = ...,
     sample_size: int = ...,
@@ -746,7 +746,7 @@ def from_file_full(
 def from_file_doublepair(
     input_path_ab: str,
     input_path_cd: str,
-    labels: list[str] = ...,
+    labels: list[str] | None = ...,
     step_rotation_deg: float = ...,
     range_rotation_deg: float = ...,
     sample_size: int = ...,
@@ -770,7 +770,7 @@ def from_file_doublepair(
 ]: ...
 def from_file_singlepair(
     input_path: str,
-    labels: list[str] = ...,
+    labels: list[str] | None = ...,
     step_rotation_deg: float = ...,
     range_rotation_deg: float = ...,
     sample_size: int = ...,
@@ -789,7 +789,7 @@ def from_file_singlepair(
 ) -> tuple[PyGeometryPair, tuple[_AlignLog, _AlignLog]]: ...
 def from_file_single(
     input_path: str,
-    labels: list[str] = ...,
+    labels: list[str] | None = ...,
     diastole: bool = ...,
     step_rotation_deg: float = ...,
     range_rotation_deg: float = ...,
@@ -974,6 +974,11 @@ def write_centerline_vtp(centerline: PyCenterline, path: str) -> None: ...
 def numpy_to_centerline(
     arr: np.ndarray | list[list[float]], aortic: bool = ...
 ) -> PyCenterline: ...
+
+# The computation behind multimodars.find_sharp_angles.
+def find_sharp_angles(
+    cl: PyCenterline, branch_id: int, cos_threshold: float = ...
+) -> list[int]: ...
 
 # ---------------------------------------------------------------------------
 # Converters
@@ -1266,6 +1271,56 @@ def fill_holes_fan(
     vertices: list[tuple[float, float, float]],
     faces: list[list[int]],
 ) -> tuple[list[tuple[float, float, float]], list[list[int]]]: ...
+
+# ---------------------------------------------------------------------------
+# The CCTA workflow in four calls
+#
+# The computation behind the functions of the same name in multimodars.ccta.
+# ---------------------------------------------------------------------------
+
+def label(
+    path_ccta_geometry: Path | str | trimesh.Trimesh,
+    path_centerline_aorta: Path | str | PyCenterline | np.ndarray,
+    path_centerline_rca: Path | str | PyCenterline | np.ndarray,
+    path_centerline_lca: Path | str | PyCenterline | np.ndarray,
+    aligned_frames: list[PyFrame],
+    acute_takeoff_rca: bool = ...,
+    acute_takeoff_lca: bool = ...,
+    range_mm_takeoff_rca: float = ...,
+    range_mm_takeoff_lca: float = ...,
+    step_size_mm: float = ...,
+    bounding_sphere_radius_mm_rca: float = ...,
+    bounding_sphere_radius_mm_lca: float = ...,
+    tolerance_float: float = ...,
+    branch_id: int = ...,
+) -> tuple[dict, PyCenterline, PyCenterline, PyCenterline]: ...
+def scale(
+    results: dict,
+    cl_vessel: PyCenterline,
+    cl_aorta: PyCenterline,
+    aligned_frames: list[PyFrame],
+) -> dict: ...
+def stitch(
+    results: dict,
+    geometry: PyGeometry,
+    region_remove: list[str] | str | None = ...,
+    prox_start_mode: str = ...,
+    dist_start_mode: str = ...,
+    tree: PyDiscretizedVesselTree | None = ...,
+    centerlines: Mapping[str, PyCenterline] | None = ...,
+    branch_cut_slices: Mapping[tuple[str, int], int] | None = ...,
+    proximal_cut_slice: int | None = ...,
+    distal_cut_slice: int | None = ...,
+) -> dict: ...
+def create_wall_mesh(
+    frames: list[PyFrame] | None,
+    cl_aorta: PyCenterline,
+    cl_rca: PyCenterline,
+    cl_lca: PyCenterline,
+    results: dict,
+    aortic_scaling: float | None = ...,
+    coronary_scaling: float = ...,
+) -> dict: ...
 
 # ---------------------------------------------------------------------------
 # After the stitch: closing holes, repairing, remeshing and smoothing

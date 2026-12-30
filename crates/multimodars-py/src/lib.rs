@@ -49,6 +49,7 @@ fn python_module(_py: Python, m: pyo3::prelude::Bound<'_, PyModule>) -> PyResult
     ccta::regions::register(&m)?;
     ccta::scaling::register(&m)?;
     ccta::stitching::register(&m)?;
+    ccta::pipeline::register(&m)?;
     io::register(&m)?;
     converters::register(&m)?;
 

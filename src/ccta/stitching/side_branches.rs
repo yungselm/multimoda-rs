@@ -359,7 +359,7 @@ fn with_faces(vertices: &[Point], faces: &[[usize; 3]]) -> SurfaceMesh {
 }
 
 /// The meshes one after the other in one mesh. No vertices are merged.
-pub(super) fn concatenate(meshes: &[SurfaceMesh]) -> SurfaceMesh {
+pub(crate) fn concatenate(meshes: &[SurfaceMesh]) -> SurfaceMesh {
     let mut out = SurfaceMesh {
         vertices: Vec::new(),
         faces: Vec::new(),

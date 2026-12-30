@@ -8,6 +8,9 @@ from ..multimodars import (
     discretize_vessel_tree as _discretize_vessel_tree,
 )
 from ..multimodars import (
+    find_sharp_angles as _find_sharp_angles,
+)
+from ..multimodars import (
     label_branches_pair as _label_branches_pair,
 )
 
@@ -163,10 +166,7 @@ def find_sharp_angles(
     list[int]
         Global point_index values (suitable for ``split_branch``).
     """
-    positions = cl.find_sharp_angles(branch_id, cos_threshold)
-    print(
-        f"Branch {branch_id}: {len(positions)} sharp angle(s) at point_index {positions}"
-    )
+    positions = _find_sharp_angles(cl, branch_id, cos_threshold)
     if control_plot:
         from .debug_plots import plot_sharp_angles
 

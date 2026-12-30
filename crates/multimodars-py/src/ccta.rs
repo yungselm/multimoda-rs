@@ -2,6 +2,7 @@ pub mod centerlines;
 pub mod discretizing;
 pub mod labeling;
 pub mod morphing;
+pub mod pipeline;
 pub mod postprocessing;
 pub mod regions;
 pub(crate) mod results;

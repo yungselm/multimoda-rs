@@ -152,7 +152,7 @@ fn logs_to_tuples(logs: Vec<AlignLog>) -> Vec<AlignLogTuple> {
     signature = (
         input_path_ab,
         input_path_cd,
-        labels = vec![],
+        labels = None,
         step_rotation_deg = 0.5f64,
         range_rotation_deg = 90.0f64,
         sample_size = 500,
@@ -161,7 +161,7 @@ fn logs_to_tuples(logs: Vec<AlignLog>) -> Vec<AlignLogTuple> {
         n_points = 20u32,
         write_obj = true,
         watertight = true,
-        contour_types = vec![PyContourType::Lumen, PyContourType::Catheter, PyContourType::Wall],
+        contour_types = None,
         output_path_ab = "output/rest",
         output_path_cd = "output/stress",
         output_path_ac = "output/diastole",
@@ -176,7 +176,7 @@ fn logs_to_tuples(logs: Vec<AlignLog>) -> Vec<AlignLogTuple> {
 pub fn from_file_full(
     input_path_ab: &str,
     input_path_cd: &str,
-    labels: Vec<String>,
+    labels: Option<Vec<String>>,
     step_rotation_deg: f64,
     range_rotation_deg: f64,
     sample_size: usize,
@@ -185,7 +185,7 @@ pub fn from_file_full(
     n_points: u32,
     write_obj: bool,
     watertight: bool,
-    contour_types: Vec<PyContourType>,
+    contour_types: Option<Vec<PyContourType>>,
     output_path_ab: &str,
     output_path_cd: &str,
     output_path_ac: &str,
@@ -196,6 +196,8 @@ pub fn from_file_full(
     postprocessing: bool,
     master_references: Option<Vec<Option<u32>>>,
 ) -> PyResult<FullResult> {
+    let labels = labels.unwrap_or_default();
+    let contour_types = PyContourType::given_or_default(contour_types);
     let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
 
@@ -350,7 +352,7 @@ pub fn from_file_full(
 #[pyo3(signature = (
     input_path_ab,
     input_path_cd,
-    labels = vec![],
+    labels = None,
     step_rotation_deg = 0.5f64,
     range_rotation_deg = 90.0f64,
     sample_size = 500,
@@ -359,7 +361,7 @@ pub fn from_file_full(
     n_points = 20u32,
     write_obj = true,
     watertight = true,
-    contour_types = vec![PyContourType::Lumen, PyContourType::Catheter, PyContourType::Wall],
+    contour_types = None,
     output_path_ab = "output/rest",
     output_path_cd = "output/stress",
     interpolation_steps = 0usize,
@@ -371,7 +373,7 @@ pub fn from_file_full(
 pub fn from_file_doublepair(
     input_path_ab: &str,
     input_path_cd: &str,
-    labels: Vec<String>,
+    labels: Option<Vec<String>>,
     step_rotation_deg: f64,
     range_rotation_deg: f64,
     sample_size: usize,
@@ -380,7 +382,7 @@ pub fn from_file_doublepair(
     n_points: u32,
     write_obj: bool,
     watertight: bool,
-    contour_types: Vec<PyContourType>,
+    contour_types: Option<Vec<PyContourType>>,
     output_path_ab: &str,
     output_path_cd: &str,
     interpolation_steps: usize,
@@ -389,6 +391,8 @@ pub fn from_file_doublepair(
     postprocessing: bool,
     master_references: Option<Vec<Option<u32>>>,
 ) -> PyResult<DoublePairResult> {
+    let labels = labels.unwrap_or_default();
+    let contour_types = PyContourType::given_or_default(contour_types);
     let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
 
@@ -524,7 +528,7 @@ pub fn from_file_doublepair(
 #[pyfunction]
 #[pyo3(signature = (
     input_path,
-    labels = vec![],
+    labels = None,
     step_rotation_deg = 0.5f64,
     range_rotation_deg = 90.0f64,
     sample_size = 500,
@@ -533,7 +537,7 @@ pub fn from_file_doublepair(
     n_points = 20u32,
     write_obj = true,
     watertight = true,
-    contour_types = vec![PyContourType::Lumen, PyContourType::Catheter, PyContourType::Wall],
+    contour_types = None,
     output_path = "output/singlepair",
     interpolation_steps = 0usize,
     bruteforce = false,
@@ -543,7 +547,7 @@ pub fn from_file_doublepair(
 ))]
 pub fn from_file_singlepair(
     input_path: &str,
-    labels: Vec<String>,
+    labels: Option<Vec<String>>,
     step_rotation_deg: f64,
     range_rotation_deg: f64,
     sample_size: usize,
@@ -552,7 +556,7 @@ pub fn from_file_singlepair(
     n_points: u32,
     write_obj: bool,
     watertight: bool,
-    contour_types: Vec<PyContourType>,
+    contour_types: Option<Vec<PyContourType>>,
     output_path: &str,
     interpolation_steps: usize,
     bruteforce: bool,
@@ -560,6 +564,8 @@ pub fn from_file_singlepair(
     postprocessing: bool,
     master_references: Option<Vec<Option<u32>>>,
 ) -> PyResult<PairResult> {
+    let labels = labels.unwrap_or_default();
+    let contour_types = PyContourType::given_or_default(contour_types);
     let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
 
@@ -673,7 +679,7 @@ pub fn from_file_singlepair(
 #[pyfunction]
 #[pyo3(signature = (
     input_path,
-    labels = vec![],
+    labels = None,
     diastole = true,
     step_rotation_deg = 0.5f64,
     range_rotation_deg = 90.0f64,
@@ -683,7 +689,7 @@ pub fn from_file_singlepair(
     n_points = 20u32,
     write_obj = true,
     watertight = true,
-    contour_types = vec![PyContourType::Lumen, PyContourType::Catheter, PyContourType::Wall],
+    contour_types = None,
     output_path = "output/single",
     bruteforce = false,
     smooth = true,
@@ -691,7 +697,7 @@ pub fn from_file_singlepair(
 ))]
 pub fn from_file_single(
     input_path: &str,
-    labels: Vec<String>,
+    labels: Option<Vec<String>>,
     diastole: bool,
     step_rotation_deg: f64,
     range_rotation_deg: f64,
@@ -701,12 +707,14 @@ pub fn from_file_single(
     n_points: u32,
     write_obj: bool,
     watertight: bool,
-    contour_types: Vec<PyContourType>,
+    contour_types: Option<Vec<PyContourType>>,
     output_path: &str,
     bruteforce: bool,
     smooth: bool,
     master_references: Option<Vec<Option<u32>>>,
 ) -> PyResult<(PyGeometry, Vec<AlignLogTuple>)> {
+    let labels = labels.unwrap_or_default();
+    let contour_types = PyContourType::given_or_default(contour_types);
     let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
 
@@ -857,7 +865,7 @@ pub fn from_file_single(
         n_points = 20u32,
         write_obj = true,
         watertight = true,
-        contour_types = vec![PyContourType::Lumen, PyContourType::Catheter, PyContourType::Wall],
+        contour_types = None,
         output_path_ab = "output/rest",
         output_path_cd = "output/stress",
         output_path_ac = "output/diastole",
@@ -882,7 +890,7 @@ pub fn from_array_full(
     n_points: u32,
     write_obj: bool,
     watertight: bool,
-    contour_types: Vec<PyContourType>,
+    contour_types: Option<Vec<PyContourType>>,
     output_path_ab: &str,
     output_path_cd: &str,
     output_path_ac: &str,
@@ -895,6 +903,7 @@ pub fn from_array_full(
 ) -> PyResult<FullResult> {
     let labels: Vec<String> = vec![]; // InputData carries its own labels
 
+    let contour_types = PyContourType::given_or_default(contour_types);
     let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
 
@@ -1077,7 +1086,7 @@ pub fn from_array_full(
         n_points = 20u32,
         write_obj = true,
         watertight = true,
-        contour_types = vec![PyContourType::Lumen, PyContourType::Catheter, PyContourType::Wall],
+        contour_types = None,
         output_path_ab = "output/rest",
         output_path_cd = "output/stress",
         interpolation_steps = 0usize,
@@ -1100,7 +1109,7 @@ pub fn from_array_doublepair(
     n_points: u32,
     write_obj: bool,
     watertight: bool,
-    contour_types: Vec<PyContourType>,
+    contour_types: Option<Vec<PyContourType>>,
     output_path_ab: &str,
     output_path_cd: &str,
     interpolation_steps: usize,
@@ -1111,6 +1120,7 @@ pub fn from_array_doublepair(
 ) -> PyResult<DoublePairResult> {
     let labels: Vec<String> = vec![]; // InputData carries its own labels
 
+    let contour_types = PyContourType::given_or_default(contour_types);
     let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
 
@@ -1261,7 +1271,7 @@ pub fn from_array_doublepair(
         n_points = 20u32,
         write_obj = true,
         watertight = true,
-        contour_types = vec![PyContourType::Lumen, PyContourType::Catheter, PyContourType::Wall],
+        contour_types = None,
         output_path = "output/singlepair",
         interpolation_steps = 0usize,
         bruteforce = false,
@@ -1281,7 +1291,7 @@ pub fn from_array_singlepair(
     n_points: u32,
     write_obj: bool,
     watertight: bool,
-    contour_types: Vec<PyContourType>,
+    contour_types: Option<Vec<PyContourType>>,
     output_path: &str,
     interpolation_steps: usize,
     bruteforce: bool,
@@ -1291,6 +1301,7 @@ pub fn from_array_singlepair(
 ) -> PyResult<PairResult> {
     let labels: Vec<String> = vec![]; // InputData carries its own labels
 
+    let contour_types = PyContourType::given_or_default(contour_types);
     let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
 
@@ -1413,7 +1424,7 @@ pub fn from_array_singlepair(
     n_points = 20u32,
     write_obj=false,
     watertight = true,
-    contour_types = vec![PyContourType::Lumen, PyContourType::Catheter, PyContourType::Wall],
+    contour_types = None,
     output_path="output/single",
     bruteforce = false,
     smooth = true,
@@ -1429,7 +1440,7 @@ pub fn from_array_single(
     n_points: u32,
     write_obj: bool,
     watertight: bool,
-    contour_types: Vec<PyContourType>,
+    contour_types: Option<Vec<PyContourType>>,
     output_path: &str,
     bruteforce: bool,
     smooth: bool,
@@ -1437,6 +1448,7 @@ pub fn from_array_single(
 ) -> PyResult<(PyGeometry, Vec<AlignLogTuple>)> {
     let labels: Vec<String> = vec![]; // InputData carries its own labels
 
+    let contour_types = PyContourType::given_or_default(contour_types);
     let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
 
@@ -1502,7 +1514,7 @@ pub fn from_array_single(
         geometry,
         output_path,
         watertight = true,
-        contour_types = vec![PyContourType::Lumen, PyContourType::Catheter, PyContourType::Wall],
+        contour_types = None,
         filename_prefix = "",
     )
 )]
@@ -1510,7 +1522,7 @@ pub fn to_obj(
     geometry: PyGeometry,
     output_path: &str,
     watertight: bool,
-    contour_types: Vec<PyContourType>,
+    contour_types: Option<Vec<PyContourType>>,
     filename_prefix: &str,
 ) -> PyResult<()> {
     // Convert the Python geometry to Rust representation
@@ -1526,7 +1538,7 @@ pub fn to_obj(
     })?;
 
     // Write each requested contour type
-    for contour_type in contour_types {
+    for contour_type in PyContourType::given_or_default(contour_types) {
         let contours = extract_contours_by_type(&geometry_rs, contour_type.into());
 
         if contours.is_empty() {

@@ -6,6 +6,7 @@ use super::results::{labeled_mesh, new_results, surface_mesh, trimesh, write_lab
 use crate::io::{python_path, read_mesh_error};
 use crate::report::PyReport;
 use crate::types::{PyCenterline, PyFrame};
+use multimodars::ccta::discretizing::SurfaceMesh;
 use multimodars::ccta::labeled_mesh::Vessel;
 use multimodars::ccta::labeling::{
     self, coronary, pullback, topology, CoronarySettings, LabelSettings,
@@ -42,6 +43,54 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(build_adjacency_map, m)?)?;
     m.add_function(wrap_pyfunction!(keep_largest_connected_component, m)?)?;
     Ok(())
+}
+
+/// The settings of the labelling from the arguments of the Python functions, each pair being
+/// `(rca, lca)`.
+pub(super) fn label_settings(
+    acute_takeoff: (bool, bool),
+    range_mm_takeoff: (f64, f64),
+    step_size_mm: f64,
+    bounding_sphere_radius_mm: (f64, f64),
+    tolerance_float: f64,
+) -> LabelSettings {
+    LabelSettings {
+        rca: CoronarySettings {
+            sphere_radius_mm: bounding_sphere_radius_mm.0,
+            acute_takeoff: acute_takeoff.0,
+            takeoff_range_mm: range_mm_takeoff.0,
+        },
+        lca: CoronarySettings {
+            sphere_radius_mm: bounding_sphere_radius_mm.1,
+            acute_takeoff: acute_takeoff.1,
+            takeoff_range_mm: range_mm_takeoff.1,
+        },
+        step_size_mm,
+        tolerance: tolerance_float,
+    }
+}
+
+/// The CCTA mesh from `source`, a `trimesh.Trimesh` or the path of an STL file: as the core
+/// takes it and as the results hold it (the object passed in, or the mesh read).
+///
+/// What reading the file warns about is a `RuntimeWarning`, as it is in `read_mesh`; a given
+/// mesh is announced on `report`.
+pub(super) fn ccta_mesh<'py>(
+    py: Python<'py>,
+    source: &Bound<'py, PyAny>,
+    report: &mut PyReport<'py>,
+) -> PyResult<(SurfaceMesh, Bound<'py, PyAny>)> {
+    if source.is_instance(&py.import("trimesh")?.getattr("Trimesh")?)? {
+        let surface = surface_mesh(source)?;
+        labeling::provided_ccta_mesh(&surface, report);
+        return Ok((surface, source.clone()));
+    }
+    let path = python_path(py, source)?;
+    let mut reading = PyReport::with_runtime_warnings(py);
+    let read = labeling::read_ccta_mesh(&path, &mut reading);
+    let surface = reading.finish_with(read.map_err(read_mesh_error))?;
+    let mesh = trimesh(py, &surface)?;
+    Ok((surface, mesh))
 }
 
 /// Label the vertices of a mesh as aorta, RCA or LCA.
@@ -87,35 +136,15 @@ pub fn label_geometry<'py>(
     bounding_sphere_radius_mm_lca: f64,
     tolerance_float: f64,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let settings = LabelSettings {
-        rca: CoronarySettings {
-            sphere_radius_mm: bounding_sphere_radius_mm_rca,
-            acute_takeoff: acute_takeoff_rca,
-            takeoff_range_mm: range_mm_takeoff_rca,
-        },
-        lca: CoronarySettings {
-            sphere_radius_mm: bounding_sphere_radius_mm_lca,
-            acute_takeoff: acute_takeoff_lca,
-            takeoff_range_mm: range_mm_takeoff_lca,
-        },
+    let settings = label_settings(
+        (acute_takeoff_rca, acute_takeoff_lca),
+        (range_mm_takeoff_rca, range_mm_takeoff_lca),
         step_size_mm,
-        tolerance: tolerance_float,
-    };
+        (bounding_sphere_radius_mm_rca, bounding_sphere_radius_mm_lca),
+        tolerance_float,
+    );
     let mut report = PyReport::new(py);
-    let given = path_ccta_geometry.is_instance(&py.import("trimesh")?.getattr("Trimesh")?)?;
-    let (surface, mesh) = if given {
-        let surface = surface_mesh(path_ccta_geometry)?;
-        labeling::provided_ccta_mesh(&surface, &mut report);
-        (surface, path_ccta_geometry.clone())
-    } else {
-        // What reading the file warns about is a RuntimeWarning, as it is in `read_mesh`.
-        let path = python_path(py, path_ccta_geometry)?;
-        let mut reading = PyReport::with_runtime_warnings(py);
-        let read = labeling::read_ccta_mesh(&path, &mut reading);
-        let surface = reading.finish_with(read.map_err(read_mesh_error))?;
-        let mesh = trimesh(py, &surface)?;
-        (surface, mesh)
-    };
+    let (surface, mesh) = ccta_mesh(py, path_ccta_geometry, &mut report)?;
     let labeled = labeling::label_geometry(
         surface,
         &centerline_aorta.to_rust_centerline(),

@@ -205,7 +205,7 @@ pub fn label_geometry(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::report::Collected;
     use crate::types::native::{CenterlinePoint, ContourPoint};
@@ -278,7 +278,7 @@ mod tests {
 
     /// An aorta along z with one coronary leaving it along +x and one along -x. The three
     /// tubes are not connected.
-    fn heart() -> (SurfaceMesh, Centerline, Centerline, Centerline) {
+    pub(crate) fn heart() -> (SurfaceMesh, Centerline, Centerline, Centerline) {
         let (mut vertices, mut faces) = (Vec::new(), Vec::new());
         add_tube(
             &mut vertices,

@@ -349,6 +349,29 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   (and with it in `dev`). Install them yourself if you call trimesh functions that need
   them (`split`, `convex_hull`, `fill_holes`, `nearest`, ...) on the meshes the package
   returns. `uv.lock` is not updated.
+- The four pipelines of `multimodars.ccta`, `label`, `scale`, `stitch` and
+  `create_wall_mesh`, are computed in Rust: the core has them as `ccta::pipeline` (also
+  `ccta::{label, scale, stitch, create_wall_mesh}`, with `PipelineError`), the extension as
+  functions of the same names, and the Python functions only call them. On 50 calls recorded
+  before and after on the example data (file, mesh, path and array inputs, both takeoffs,
+  missing labels, with and without a tree, the errors of each step), 48 return the same
+  dictionary to the last bit, in the same key order, with the same printed lines and
+  warnings. What differs:
+  - `scale` without `results["mesh"]` raises its `KeyError` before the scaling factors are
+    searched and printed, not after.
+  - `stitch` with a `tree` but without `centerlines` raises its `ValueError` before the
+    regions are removed, not after.
+  - `label(control_plot=True)` shows its plot once all labelling is done, so it also shows
+    the proximal region of the pullback branch and the counts of every label. It was shown
+    after the first step.
+  - `scale` moves the point lists to the scaled mesh once at the end instead of after each
+    of its three steps; the lists are the same.
+- `find_sharp_angles` prints its line from the extension (new function `find_sharp_angles`
+  there); the Python function calls it and plots.
+- The default `contour_types` (lumen, catheter, wall) and `labels` (none) of the
+  `from_file_*`, `from_array_*`, `align_*` functions and `to_obj` are filled in by the
+  extension: its functions take `None` for both. The Python functions pass their arguments
+  on as they are.
 
 ### Fixed
 - The points of a geometry say which frame they are on. In every geometry the package

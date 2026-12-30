@@ -78,7 +78,7 @@ use pyo3::prelude::*;
         watertight=true,
         interpolation_steps=0usize,
         output_dir="output/aligned",
-        contour_types=vec![PyContourType::Lumen, PyContourType::Catheter, PyContourType::Wall],
+        contour_types=None,
         case_name="None",
         align_wall_anomalous=false,
     )
@@ -95,10 +95,11 @@ pub fn align_three_point(
     watertight: bool,
     interpolation_steps: usize,
     output_dir: &str,
-    contour_types: Vec<PyContourType>,
+    contour_types: Option<Vec<PyContourType>>,
     case_name: &str,
     align_wall_anomalous: bool,
 ) -> PyResult<(Py<PyAny>, f64, f64)> {
+    let contour_types = PyContourType::given_or_default(contour_types);
     let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
     let cl_rs = centerline.to_rust_centerline();
@@ -222,7 +223,7 @@ pub fn align_three_point(
         watertight=true,
         interpolation_steps=0usize,
         output_dir="output/aligned",
-        contour_types=vec![PyContourType::Lumen, PyContourType::Catheter, PyContourType::Wall],
+        contour_types=None,
         case_name="None",
         align_wall_anomalous=false,
     )
@@ -237,10 +238,11 @@ pub fn align_manual(
     watertight: bool,
     interpolation_steps: usize,
     output_dir: &str,
-    contour_types: Vec<PyContourType>,
+    contour_types: Option<Vec<PyContourType>>,
     case_name: &str,
     align_wall_anomalous: bool,
 ) -> PyResult<(Py<PyAny>, f64, f64)> {
+    let contour_types = PyContourType::given_or_default(contour_types);
     let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
     let cl_rs = centerline.to_rust_centerline();
@@ -389,7 +391,7 @@ pub fn align_manual(
         watertight=true,
         interpolation_steps=0usize,
         output_dir="output/aligned",
-        contour_types=vec![PyContourType::Lumen, PyContourType::Catheter, PyContourType::Wall],
+        contour_types=None,
         case_name="None",
         align_wall_anomalous=false,
     )
@@ -409,10 +411,11 @@ pub fn align_combined(
     watertight: bool,
     interpolation_steps: usize,
     output_dir: &str,
-    contour_types: Vec<PyContourType>,
+    contour_types: Option<Vec<PyContourType>>,
     case_name: &str,
     align_wall_anomalous: bool,
 ) -> PyResult<(Py<PyAny>, f64, f64)> {
+    let contour_types = PyContourType::given_or_default(contour_types);
     let rust_contour_types: Vec<multimodars::types::native::contour::ContourType> =
         contour_types.iter().map(|ct| ct.into()).collect();
     let cl_rs = centerline.to_rust_centerline();

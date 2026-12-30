@@ -257,6 +257,31 @@ impl Rings {
         Ok(updated)
     }
 
+    /// How the rims are stored in the results [`Rings::trimmed`] writes for `after`, which is
+    /// what reading those results again would give: a key per rim and all of them in one
+    /// list, and of every seam the vertices that stayed.
+    pub fn after_trim(&self, before: &LabeledMesh, after: &LabeledMesh) -> Rings {
+        let seams = if self.seams.is_empty() {
+            Vec::new()
+        } else {
+            let lookup = VertexLookup::new(&after.mesh);
+            let stayed = |seam: &Vec<usize>| -> Vec<usize> {
+                let points = before.coords(seam);
+                points
+                    .into_iter()
+                    .filter_map(|p| lookup.vertex(p))
+                    .collect()
+            };
+            let carried = |(key, seam): &(String, Vec<usize>)| (key.clone(), stayed(seam));
+            self.seams.iter().map(carried).collect()
+        };
+        Rings {
+            per_ring: !after.rims.is_empty(),
+            flat: true,
+            seams,
+        }
+    }
+
     /// `labeled` with the seams as rims after its own, so that a cut carries them along
     /// (see [`Rings::cut`]).
     pub fn with_seams(&self, mut labeled: LabeledMesh) -> LabeledMesh {
@@ -394,6 +419,33 @@ pub fn new_results<'py>(
     let results = PyDict::new(mesh.py());
     results.set_item("mesh", mesh)?;
     write_labels(&results, &Labels::none(), labeled)?;
+    Ok(results)
+}
+
+/// A new `results` dictionary with `mesh` and every label of `labeled`, the keys in the order
+/// the steps of the label pipeline add them: the regions of the geometry, the branches, then
+/// the regions along the pullback.
+pub fn new_results_in_steps<'py>(
+    mesh: &Bound<'py, PyAny>,
+    labeled: &LabeledMesh,
+) -> PyResult<Bound<'py, PyDict>> {
+    // The first five keys are those of the geometry.
+    let (geometry, pullback): (BTreeMap<_, _>, BTreeMap<_, _>) = labeled
+        .regions
+        .clone()
+        .into_iter()
+        .partition(|(name, _)| KEY_ORDER[..5].contains(&name.as_str()));
+    let results = PyDict::new(mesh.py());
+    results.set_item("mesh", mesh)?;
+    // Each step writes what the labels named as there before do not hold.
+    let steps = [
+        (pullback, labeled.branches.clone()),
+        (labeled.regions.clone(), BTreeMap::new()),
+        (geometry, labeled.branches.clone()),
+    ];
+    for (regions, branches) in steps {
+        write_labels(&results, &Labels { regions, branches }, labeled)?;
+    }
     Ok(results)
 }
 

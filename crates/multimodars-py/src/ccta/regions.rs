@@ -32,7 +32,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 /// One name or a list of names.
-fn names(keys: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
+pub(super) fn names(keys: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
     match keys.extract::<String>() {
         Ok(key) => Ok(vec![key]),
         Err(_) => keys.extract(),

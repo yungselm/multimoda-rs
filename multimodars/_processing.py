@@ -67,10 +67,6 @@ from .multimodars import (
 _AlignLog = list[tuple[int, int, float, float, float, float, float]]
 
 
-def _default_contour_types() -> list[PyContourType]:
-    return [PyContourType.Lumen, PyContourType.Catheter, PyContourType.Wall]
-
-
 # ---------------------------------------------------------------------------
 # Processing functions — from CSV files
 # ---------------------------------------------------------------------------
@@ -217,12 +213,10 @@ def from_file_full(
     ...     "data/ivus_rest", "data/ivus_stress"
     ... )
     """
-    if contour_types is None:
-        contour_types = _default_contour_types()
     return _from_file_full(
         input_path_ab,
         input_path_cd,
-        labels or [],
+        labels,
         step_rotation_deg,
         range_rotation_deg,
         sample_size,
@@ -360,12 +354,10 @@ def from_file_doublepair(
     ...     "data/ivus_rest", "data/ivus_stress"
     ... )
     """
-    if contour_types is None:
-        contour_types = _default_contour_types()
     return _from_file_doublepair(
         input_path_ab,
         input_path_cd,
-        labels or [],
+        labels,
         step_rotation_deg,
         range_rotation_deg,
         sample_size,
@@ -486,11 +478,9 @@ def from_file_singlepair(
     >>> import multimodars as mm
     >>> pair, _ = mm.from_file_singlepair("data/ivus_rest")
     """
-    if contour_types is None:
-        contour_types = _default_contour_types()
     return _from_file_singlepair(
         input_path,
-        labels or [],
+        labels,
         step_rotation_deg,
         range_rotation_deg,
         sample_size,
@@ -594,11 +584,9 @@ def from_file_single(
     >>> import multimodars as mm
     >>> geom, _ = mm.from_file_single("data/ivus.csv", diastole=False)
     """
-    if contour_types is None:
-        contour_types = _default_contour_types()
     return _from_file_single(
         input_path,
-        labels or [],
+        labels,
         diastole,
         step_rotation_deg,
         range_rotation_deg,
@@ -746,8 +734,6 @@ def from_array_full(
     ...     rest_dia, rest_sys, stress_dia, stress_sys
     ... )
     """
-    if contour_types is None:
-        contour_types = _default_contour_types()
     return _from_array_full(
         input_data_a,
         input_data_b,
@@ -880,8 +866,6 @@ def from_array_doublepair(
     ...     rest_dia, rest_sys, stress_dia, stress_sys
     ... )
     """
-    if contour_types is None:
-        contour_types = _default_contour_types()
     return _from_array_doublepair(
         input_data_a,
         input_data_b,
@@ -991,8 +975,6 @@ def from_array_singlepair(
     >>> import multimodars as mm
     >>> pair, _ = mm.from_array_singlepair(rest_dia, rest_sys)
     """
-    if contour_types is None:
-        contour_types = _default_contour_types()
     return _from_array_singlepair(
         input_data_a,
         input_data_b,
@@ -1085,8 +1067,6 @@ def from_array_single(
     >>> import multimodars as mm
     >>> geom, _ = mm.from_array_single(input_data)
     """
-    if contour_types is None:
-        contour_types = _default_contour_types()
     return _from_array_single(
         input_data,
         step_rotation_deg,
@@ -1190,8 +1170,6 @@ def align_three_point(
     ...     (15.6605, -202.1920, 1749.9655),
     ... )
     """
-    if contour_types is None:
-        contour_types = _default_contour_types()
     return _align_three_point(
         centerline,
         geometry,
@@ -1280,8 +1258,6 @@ def align_manual(
     ...     centerline, geometry_pair, rotation_angle_deg=90.0, ref_point=(1.0, 2.0, 3.0)
     ... )
     """
-    if contour_types is None:
-        contour_types = _default_contour_types()
     return _align_manual(
         centerline,
         geometry,
@@ -1397,8 +1373,6 @@ def align_combined(
     ...     point_cloud,
     ... )
     """
-    if contour_types is None:
-        contour_types = _default_contour_types()
     return _align_combined(
         centerline,
         geometry,
@@ -1461,8 +1435,6 @@ def to_obj(
     >>> import multimodars as mm
     >>> mm.to_obj(geometry, "output/meshes", watertight=True)
     """
-    if contour_types is None:
-        contour_types = _default_contour_types()
     return _to_obj(geometry, output_path, watertight, contour_types, filename_prefix)
 
 
