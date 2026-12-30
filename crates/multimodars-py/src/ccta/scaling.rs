@@ -4,8 +4,8 @@ use super::results::{array, is_point_list, listed};
 use crate::report::PyReport;
 use crate::types::{PyCenterline, PyDiscretizedVesselTree, PyFrame};
 use multimodars::ccta::discretizing::SurfaceMesh;
-use multimodars::ccta::labeled_mesh::VertexLookup;
-use multimodars::ccta::scaling;
+use multimodars::ccta::labeled_mesh::{VertexLookup, Vessel};
+use multimodars::ccta::scaling::{self, RemovedPointsError};
 use multimodars::types::native::Frame;
 use nalgebra::Vector3;
 use pyo3::exceptions::{PyKeyError, PyValueError};
@@ -51,6 +51,23 @@ fn labelled_points(results: &Bound<'_, PyDict>, key: &str) -> PyResult<Vec<Point
         .get_item(key)?
         .ok_or_else(|| PyKeyError::new_err(key.to_string()))?;
     points_of(&points)
+}
+
+/// The vessel of a ``vessel`` argument, ``"rca"`` or ``"lca"``.
+pub(super) fn vessel_named(name: Option<&str>) -> PyResult<Option<Vessel>> {
+    name.map(|name| {
+        Vessel::from_name(name).ok_or_else(|| {
+            PyValueError::new_err(format!("vessel must be 'rca' or 'lca', got '{name}'"))
+        })
+    })
+    .transpose()
+}
+
+pub(super) fn removed_points_error(error: RemovedPointsError) -> PyErr {
+    match error {
+        RemovedPointsError::MissingLabel(name) => PyKeyError::new_err(name),
+        ambiguous => PyValueError::new_err(ambiguous.to_string()),
+    }
 }
 
 pub(super) fn native_frames(frames: &[PyFrame]) -> PyResult<Vec<Frame>> {
@@ -229,7 +246,12 @@ pub fn find_distal_and_proximal_scaling(
 /// cl_aorta : PyCenterline
 ///     Centerline of the aortic region.
 /// results : dict
-///     Labelled results dictionary containing ``"rca_removed_points"``.
+///     Labelled results dictionary containing ``"rca_removed_points"`` or
+///     ``"lca_removed_points"``.
+/// vessel : str, optional
+///     Coronary of the pullback, ``"rca"`` or ``"lca"``: its removed points
+///     are compared. By default the vessel that has removed points; needed
+///     if both have.
 ///
 /// Returns
 /// -------
@@ -238,19 +260,34 @@ pub fn find_distal_and_proximal_scaling(
 ///
 /// Raises
 /// ------
+/// KeyError
+///     If *results* has neither ``"rca_removed_points"`` nor
+///     ``"lca_removed_points"``, or not those of *vessel*.
 /// ValueError
-///     If no frame has an ``aortic_thickness``, if a frame that has one has
-///     no ``"Wall"`` extras or empty ones, if *cl_aorta* has no points, or if
-///     there is nothing to compare: ``"rca_removed_points"`` is empty.
+///     If both hold points and no *vessel* is given, if no frame has an
+///     ``aortic_thickness``, if a frame that has one has no ``"Wall"`` extras
+///     or empty ones, if *cl_aorta* has no points, or if there is nothing to
+///     compare: the removed points are empty.
 #[pyfunction]
+#[pyo3(signature = (frames, cl_aorta, results, vessel = None))]
 pub fn find_aorta_scaling(
     py: Python<'_>,
     frames: Vec<PyFrame>,
     cl_aorta: &PyCenterline,
     results: &Bound<'_, PyDict>,
+    vessel: Option<&str>,
 ) -> PyResult<f64> {
-    // For now work with the removed points.
-    let intramural_points = labelled_points(results, "rca_removed_points")?;
+    let mut removed = BTreeMap::new();
+    for vessel in Vessel::ALL {
+        if results.contains(vessel.removed_region())? {
+            removed.insert(vessel, labelled_points(results, vessel.removed_region())?);
+        }
+    }
+    let vessel = scaling::vessel_of_removed_points(vessel_named(vessel)?, |vessel| {
+        removed.get(&vessel).map(Vec::len)
+    })
+    .map_err(removed_points_error)?;
+    let intramural_points = removed.remove(&vessel).unwrap_or_default();
     let frames = native_frames(&frames)?;
     let mut report = PyReport::new(py);
     let found = scaling::find_aorta_scaling(

@@ -1182,6 +1182,7 @@ def find_aorta_scaling(
     frames: list[PyFrame],
     cl_aorta: PyCenterline,
     results: dict,
+    vessel: str | None = ...,
 ) -> float: ...
 def find_aortic_wall_scaling(
     frames: list[PyFrame],
@@ -1293,12 +1294,14 @@ def label(
     bounding_sphere_radius_mm_lca: float = ...,
     tolerance_float: float = ...,
     branch_id: int = ...,
+    bounding_sphere_radius_mm_branches: float = ...,
 ) -> tuple[dict, PyCenterline, PyCenterline, PyCenterline]: ...
 def scale(
     results: dict,
     cl_vessel: PyCenterline,
     cl_aorta: PyCenterline,
     aligned_frames: list[PyFrame],
+    vessel: str | None = ...,
 ) -> dict: ...
 def stitch(
     results: dict,

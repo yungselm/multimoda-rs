@@ -30,7 +30,6 @@ _LABEL_OPTIONS = dict(
 )
 _SCALE_LABELS = (
     "anomalous_points",
-    "rca_removed_points",
     "distal_points",
     "aorta_points",
     "proximal_points",
@@ -153,6 +152,32 @@ class TestLabel:
         assert "rca_branches" in results and "lca_branches" in results
         assert "anomalous_points" not in results
 
+    def test_branch_sphere_is_a_parameter(self, case):
+        def labelled(**options):
+            return ccta.label(
+                _STL, case.ao, case.rca, case.lca, [], control_plot=False, **options
+            )
+
+        default = labelled()
+        _assert_same(labelled(bounding_sphere_radius_mm_branches=3.0), default)
+        # The spheres the vessels are found with are not the one of the branches.
+        wider = labelled(
+            bounding_sphere_radius_mm_rca=3.5, bounding_sphere_radius_mm_lca=3.5
+        )
+        expected = mm.label_branches(case.rca, _copy(wider), vessel="rca")
+        expected = mm.label_branches(case.lca, expected, vessel="lca")
+        _assert_same(wider, expected)
+
+        narrow = labelled(bounding_sphere_radius_mm_branches=1.0)
+        expected = _copy(default)
+        for vessel, centerline in (("rca", case.rca), ("lca", case.lca)):
+            expected = mm.label_branches(
+                centerline, expected, vessel=vessel, bounding_sphere_radius_mm=1.0
+            )
+        _assert_same(narrow, expected)
+        assert narrow["rca_branches"] != default["rca_branches"]
+        assert narrow["lca_branches"] != default["lca_branches"]
+
     def test_takes_a_mesh_and_centerline_files(self, case, capsys):
         results = ccta.label(
             trimesh.load(_STL),
@@ -204,7 +229,9 @@ class TestScale:
         for region, centerline, adjustment, branches in (
             (lambda r: r["distal_points"], case.rca, distal, True),
             (
-                lambda r: r["aorta_points"] + r["rca_removed_points"],
+                lambda r: r["aorta_points"]
+                + r["rca_removed_points"]
+                + r["lca_removed_points"],
                 case.ao,
                 aortic,
                 False,
@@ -240,6 +267,54 @@ class TestScale:
         given = {k: v for k, v in case.labelled.items() if k != label}
         with pytest.raises(KeyError, match=label):
             ccta.scale(given, case.rca, case.ao, case.frames)
+
+    def test_aorta_is_scaled_to_the_removed_points_there_are(self, case):
+        """The points removed from the RCA here; those of the LCA if only it has
+        some, which gives the same when they are the same points."""
+        assert case.labelled["rca_removed_points"]
+        assert case.labelled["lca_removed_points"] == []
+        args = (case.rca, case.ao, case.frames)
+        _assert_same(ccta.scale(_copy(case.labelled), *args, vessel="rca"), case.scaled)
+
+        swapped = _copy(case.labelled)
+        swapped["lca_removed_points"] = swapped["rca_removed_points"]
+        swapped["rca_removed_points"] = []
+        expected = _copy(case.scaled)
+        expected["lca_removed_points"] = expected["rca_removed_points"]
+        expected["rca_removed_points"] = []
+        _assert_same(ccta.scale(_copy(swapped), *args), expected)
+        # the key of the other vessel does not have to be there
+        del swapped["rca_removed_points"]
+        del expected["rca_removed_points"]
+        _assert_same(ccta.scale(_copy(swapped), *args), expected)
+
+    def test_removed_points_of_both_vessels_need_the_vessel_named(self, case):
+        both = _copy(case.labelled)
+        both["lca_removed_points"] = both["lca_points"][:5]
+        args = (case.rca, case.ao, case.frames)
+        with pytest.raises(ValueError, match='vessel="rca" or vessel="lca"'):
+            ccta.scale(_copy(both), *args)
+        scaled = ccta.scale(_copy(both), *args, vessel="rca")
+        # Same scaling as without them, and they move with the aortic wall.
+        moved = np.any(scaled["mesh"].vertices != case.scaled["mesh"].vertices, axis=1)
+        assert 0 < moved.sum() <= 5
+        before = {tuple(v) for v in case.scaled["mesh"].vertices[moved].tolist()}
+        assert before <= set(case.scaled["lca_points"])
+
+    def test_removed_points_that_cannot_be_used(self, case):
+        args = (case.rca, case.ao, case.frames)
+        neither = {
+            k: v for k, v in case.labelled.items() if not k.endswith("_removed_points")
+        }
+        with pytest.raises(KeyError, match="rca_removed_points or lca_removed_points"):
+            ccta.scale(neither, *args)
+        with pytest.raises(ValueError, match="aortic scaling: 0 points removed"):
+            ccta.scale(_copy(case.labelled), *args, vessel="lca")
+        only_rca = {k: v for k, v in case.labelled.items() if k != "lca_removed_points"}
+        with pytest.raises(KeyError, match="lca_removed_points"):
+            ccta.scale(only_rca, *args, vessel="lca")
+        with pytest.raises(ValueError, match="vessel must be 'rca' or 'lca'"):
+            ccta.scale(_copy(case.labelled), *args, vessel="lad")
 
 
 class TestStitch:

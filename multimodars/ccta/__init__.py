@@ -46,6 +46,7 @@ def label(
     tolerance_float: float = 1e-6,
     control_plot: bool = True,
     branch_id: int = 0,
+    bounding_sphere_radius_mm_branches: float = 3.0,
 ) -> dict:
     """Label CCTA mesh vertices as aorta, RCA, or LCA using centerline-based region detection.
 
@@ -121,6 +122,10 @@ def label(
     branch_id : int, optional
         Branch of the acute-takeoff vessel the frames are aligned to. Default
         ``0``, the main vessel.
+    bounding_sphere_radius_mm_branches : float, optional
+        Radius in millimetres of the sphere used to split the coronary
+        vertices per centerline branch (*bounding_sphere_radius_mm* of
+        :func:`~multimodars.label_branches`).  Default is ``3.0``.
 
     Returns
     -------
@@ -161,6 +166,7 @@ def label(
         bounding_sphere_radius_mm_lca,
         tolerance_float,
         branch_id,
+        bounding_sphere_radius_mm_branches,
     )
 
     if control_plot:
@@ -186,6 +192,7 @@ def scale(
     cl_vessel: PyCenterline,
     cl_aorta: PyCenterline,
     aligned_frames: list[PyFrame],
+    vessel: str | None = None,
 ) -> dict:
     """Scale the distal, proximal, and aortic regions of the vessel mesh.
 
@@ -194,10 +201,12 @@ def scale(
        the anomalous segment endpoints to lumen wall points from the first and
        last intravascular frames.
     2. Computes an aortic radial scaling factor via
-       :func:`scaling.find_aorta_scaling`, which aligns removed RCA points
-       to reconstructed aortic wall points from the frames.
+       :func:`scaling.find_aorta_scaling`, which aligns the points removed
+       from the coronary of the pullback (``rca_removed_points`` or
+       ``lca_removed_points``) to reconstructed aortic wall points from the
+       frames.
     3. Applies the scaling in sequence — distal, then aortic (``aorta_points``
-       + ``rca_removed_points``), then proximal — using
+       + ``rca_removed_points`` + ``lca_removed_points``), then proximal — using
        :func:`scaling.scale_region_centerline_morphing`, which displaces
        each vertex radially around its labelled branch of the centerline
        (``"rca_branches"`` / ``"lca_branches"``, when present).
@@ -220,7 +229,8 @@ def scale(
         * ``"distal_points"`` - vertices of the distal region.
         * ``"proximal_points"`` - vertices of the proximal region.
         * ``"aorta_points"`` - vertices of the aortic wall region.
-        * ``"rca_removed_points"`` - RCA vertices removed by occlusion detection.
+        * ``"rca_removed_points"`` or ``"lca_removed_points"`` - vertices
+          removed from the coronary of the pullback by occlusion detection.
 
     cl_vessel : PyCenterline
         Centerline of the vessel (used for proximal/distal scaling).
@@ -229,6 +239,11 @@ def scale(
     aligned_frames : list of PyFrame
         Ordered intravascular imaging frames, used as the reference geometry
         for computing all three scaling factors.
+    vessel : str, optional
+        Coronary of the pullback, ``"rca"`` or ``"lca"``.  By default it is
+        found from the labels: the vessel points were removed from, and the
+        vessel *cl_vessel* runs in for the branch labels.  It has to be given
+        when points were removed from both coronaries.
 
     Returns
     -------
@@ -242,9 +257,11 @@ def scale(
     KeyError
         If *results* lacks ``"mesh"`` or one of the labels listed above.
     ValueError
-        If a scaling factor cannot be found from *aligned_frames*.
+        If a scaling factor cannot be found from *aligned_frames*, or if both
+        ``"rca_removed_points"`` and ``"lca_removed_points"`` hold points and
+        no *vessel* is given.
     """
-    return _scale(results, cl_vessel, cl_aorta, aligned_frames)
+    return _scale(results, cl_vessel, cl_aorta, aligned_frames, vessel)
 
 
 def stitch(

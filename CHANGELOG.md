@@ -366,6 +366,10 @@ This project adheres to [Semantic Versioning](https://semver.org/).
     after the first step.
   - `scale` moves the point lists to the scaled mesh once at the end instead of after each
     of its three steps; the lists are the same.
+- `ccta.label` has a new parameter `bounding_sphere_radius_mm_branches` (default 3.0), the
+  radius of the sphere the coronary vertices are split per branch with. It was fixed at
+  3.0 mm: `bounding_sphere_radius_mm_rca` / `_lca` are only the spheres the vessels are
+  found with. In the core it is the argument `branch_sphere_radius_mm` of `ccta::label`.
 - `find_sharp_angles` prints its line from the extension (new function `find_sharp_angles`
   there); the Python function calls it and plots.
 - The default `contour_types` (lumen, catheter, wall) and `labels` (none) of the
@@ -374,6 +378,31 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   on as they are.
 
 ### Fixed
+- `find_aorta_scaling` and `ccta.scale` work for a pullback of the LCA. They read
+  `"rca_removed_points"` whatever the vessel, so with an acute takeoff of the LCA they
+  stopped with "Nothing to compare for the aortic scaling: 0 points removed". Now they take
+  the removed points of the vessel that has some. Both have a new parameter `vessel`
+  (`"rca"` or `"lca"`, default `None`) to name the coronary of the pullback:
+  - If both `"rca_removed_points"` and `"lca_removed_points"` hold points and no `vessel` is
+    given, they raise a `ValueError` that asks for it.
+  - Only one of the two keys has to be there. With neither, the `KeyError` names both.
+    Results without `"rca_removed_points"` but with an empty `"lca_removed_points"` now
+    raise the `ValueError` above instead of `KeyError('rca_removed_points')`.
+  - `ccta.scale` moves the vertices removed from both coronaries with the aortic wall
+    (`aorta_points + rca_removed_points + lca_removed_points`). It left those of the LCA
+    where they were.
+  - With `vessel`, `ccta.scale` also takes the branch labels of that vessel instead of
+    finding the vessel of `cl_vessel` from the points.
+  - Nothing changes for results with removed points of the RCA only: on the 50 recorded
+    pipeline calls only the case without `"rca_removed_points"` differs.
+  New in the core: `ccta::scaling::vessel_of_removed_points` with `RemovedPointsError`, and
+  the argument `vessel` of `ccta::scale`.
+- OBJ files written by `to_obj` name their material file without a folder
+  (`mtllib lumen.mtl`). They held the path of the output folder as it was given, which
+  no longer leads to the file once the folder is moved or sent on. The OBJ files of
+  `from_file_*` / `from_array_*` already did this.
+- The two tests in `tests/test_wrappers.py` run. They called `from_array_single` and
+  `from_file_single` with arguments that do not exist, caught the error and skipped.
 - The points of a geometry say which frame they are on. In every geometry the package
   builds (`from_file_*`, `from_array_*`), resamples or cuts to the overlap of a pair, the
   `frame_index` of each lumen, EEM, catheter, wall and structure point is now the `id` of

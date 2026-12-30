@@ -109,7 +109,7 @@ pub fn write_single_geometry(
         output::write_obj_mesh_without_uv(
             &contours,
             obj_path.to_str().unwrap(),
-            mtl_path.to_str().unwrap(),
+            &mtl_filename,
             watertight,
         )?;
 

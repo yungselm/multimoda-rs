@@ -7,7 +7,7 @@ use super::centerlines::load_centerline;
 use super::labeling::{ccta_mesh, label_settings};
 use super::regions::names;
 use super::results::{array, labeled_mesh_with_rings, new_results_in_steps, trimesh};
-use super::scaling::{native_frames, sync_results_to_mesh};
+use super::scaling::{native_frames, sync_results_to_mesh, vessel_named};
 use super::stitching::{stitch_labels, stitched_results, TreeInput};
 use crate::report::PyReport;
 use crate::types::{PyCenterline, PyDiscretizedVesselTree, PyFrame, PyGeometry};
@@ -57,6 +57,7 @@ fn pipeline_error(error: PipelineError) -> PyErr {
     bounding_sphere_radius_mm_rca = 3.0, bounding_sphere_radius_mm_lca = 3.0,
     tolerance_float = 1e-6,
     branch_id = 0,
+    bounding_sphere_radius_mm_branches = 3.0,
 ))]
 #[allow(clippy::too_many_arguments)]
 pub fn label<'py>(
@@ -75,6 +76,7 @@ pub fn label<'py>(
     bounding_sphere_radius_mm_lca: f64,
     tolerance_float: f64,
     branch_id: u32,
+    bounding_sphere_radius_mm_branches: f64,
 ) -> PyResult<(Bound<'py, PyDict>, PyCenterline, PyCenterline, PyCenterline)> {
     let loaded = |source: &Bound<'py, PyAny>, name: &str| -> PyResult<Centerline> {
         Ok(load_centerline(py, source, name)?
@@ -106,6 +108,7 @@ pub fn label<'py>(
         &lca,
         &frames,
         &settings,
+        bounding_sphere_radius_mm_branches,
         branch_id,
         &mut report,
     );
@@ -125,13 +128,16 @@ pub fn label<'py>(
 /// vertices moved, and every list of points follows it as
 /// :func:`multimodars.sync_results_to_mesh` moves it.
 #[pyfunction]
+#[pyo3(signature = (results, cl_vessel, cl_aorta, aligned_frames, vessel = None))]
 pub fn scale<'py>(
     py: Python<'py>,
     results: &Bound<'py, PyDict>,
     cl_vessel: &PyCenterline,
     cl_aorta: &PyCenterline,
     aligned_frames: Vec<PyFrame>,
+    vessel: Option<&str>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let vessel = vessel_named(vessel)?;
     let mesh = results
         .get_item("mesh")?
         .ok_or_else(|| PyKeyError::new_err("mesh"))?;
@@ -145,6 +151,7 @@ pub fn scale<'py>(
         &cl_vessel.to_rust_centerline(),
         &cl_aorta.to_rust_centerline(),
         &frames,
+        vessel,
         &mut report,
     );
     report.finish_with(scaled.map_err(pipeline_error))?;

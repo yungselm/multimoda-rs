@@ -14,7 +14,7 @@ use crate::ccta::labeled_mesh::{region, LabeledMesh, Vessel};
 use crate::ccta::labeling::{self, LabelSettings};
 use crate::ccta::postprocessing::manual_hole_fill;
 use crate::ccta::regions::{keep_regions, remove_regions};
-use crate::ccta::scaling;
+use crate::ccta::scaling::{self, RemovedPointsError};
 use crate::ccta::stitching::side_branches::concatenate;
 use crate::ccta::stitching::stitch::{
     stitch_ccta_to_intravascular, StitchSettings, StitchTree, Stitched,
@@ -22,8 +22,8 @@ use crate::ccta::stitching::stitch::{
 use crate::report::Report;
 use crate::types::native::{Centerline, Frame, Geometry};
 
-/// Radius in mm of the sphere [`label`] splits a vessel into its branches with: the default
-/// of [`labeling::label_branches`], whatever radius the settings give for finding the vessel.
+/// Default radius in mm of the sphere [`label`] splits a vessel into its branches with, the
+/// default of [`labeling::label_branches`].
 pub const BRANCH_SPHERE_RADIUS_MM: f64 = 3.0;
 
 /// Frames at the distal and at the proximal end of the pullback that [`scale`] compares the
@@ -64,6 +64,15 @@ impl From<String> for PipelineError {
     }
 }
 
+impl From<RemovedPointsError> for PipelineError {
+    fn from(error: RemovedPointsError) -> Self {
+        match error {
+            RemovedPointsError::MissingLabel(name) => PipelineError::MissingLabel(name),
+            ambiguous => PipelineError::Failed(ambiguous.to_string()),
+        }
+    }
+}
+
 /// The vertices of a region that has to be there, also if it is empty.
 fn labelled<'a>(labeled: &'a LabeledMesh, name: &str) -> Result<&'a [usize], PipelineError> {
     labeled
@@ -94,8 +103,10 @@ pub struct Labelled {
 /// The centerlines are oriented first, the aorta by its highest point and the coronaries to
 /// the aorta. They are otherwise used as they are: trim, resample and smooth them before
 /// ([`crate::ccta::centerline_prep::prepare_centerline`]). Then
-/// [`labeling::label_geometry`], [`labeling::label_branches`] for both coronaries (with
-/// [`BRANCH_SPHERE_RADIUS_MM`]) and, if a vessel of `settings` has an acute takeoff,
+/// [`labeling::label_geometry`], [`labeling::label_branches`] for both coronaries (with a
+/// sphere of `branch_sphere_radius_mm`, by default [`BRANCH_SPHERE_RADIUS_MM`]; the spheres
+/// of `settings` are the ones the vessels are found with) and, if a vessel of `settings`
+/// has an acute takeoff,
 /// [`labeling::label_anomalous_region`] for branch `branch_id` of that vessel (the RCA if
 /// both have one) with the `frames` aligned to it. Without an acute takeoff `frames` and
 /// `branch_id` are not used.
@@ -107,6 +118,7 @@ pub fn label(
     centerline_lca: &Centerline,
     frames: &[Frame],
     settings: &LabelSettings,
+    branch_sphere_radius_mm: f64,
     branch_id: u32,
     report: &mut dyn Report,
 ) -> Result<Labelled, String> {
@@ -133,7 +145,7 @@ pub fn label(
             &mut labeled,
             centerline,
             Some(vessel),
-            BRANCH_SPHERE_RADIUS_MM,
+            branch_sphere_radius_mm,
             report,
         )?;
     }
@@ -164,21 +176,28 @@ pub fn label(
 /// The adjustments are found first, on the mesh as it is: proximal and distal by
 /// [`scaling::find_distal_and_proximal_scaling`] from the anomalous region and the first
 /// [`PROXIMAL_FRAMES`] and last [`DISTAL_FRAMES`] frames, aortic by
-/// [`scaling::find_aorta_scaling`] from the vertices taken out of the RCA. Each region is
-/// then moved by [`scaling::scale_region_centerline_morphing`]: distal and proximal around
-/// `cl_vessel`, a labelled vertex around its own branch, and the aorta with the vertices
-/// taken out of the RCA around `cl_aorta`.
+/// [`scaling::find_aorta_scaling`] from the vertices taken out of the coronary of the
+/// pullback where it runs in the aortic wall. Each region is then moved by
+/// [`scaling::scale_region_centerline_morphing`]: distal and proximal around `cl_vessel`, a
+/// labelled vertex around its own branch, and the aorta with the vertices taken out of
+/// both coronaries around `cl_aorta`.
+///
+/// `vessel` is the coronary of the pullback. Without it, it is found from the labels: the
+/// vessel vertices were taken out of ([`scaling::vessel_of_removed_points`]) for the aortic
+/// scaling, the vessel `cl_vessel` runs in ([`labeling::vessel_of_centerline`]) for the
+/// branch labels. It has to be given if vertices were taken out of both coronaries.
 ///
 /// Only the pullback branch is scaled: branches off the pullback path keep their size.
 ///
 /// Fails with [`PipelineError::MissingLabel`] if the mesh has no anomalous, distal, proximal
-/// or aorta region or no region of vertices taken out of the RCA, and if a step fails. A
+/// or aorta region or no region of vertices taken out of a coronary, and if a step fails. A
 /// step that fails after another has moved a region leaves that region moved.
 pub fn scale(
     labeled: &mut LabeledMesh,
     cl_vessel: &Centerline,
     cl_aorta: &Centerline,
     frames: &[Frame],
+    vessel: Option<Vessel>,
     report: &mut dyn Report,
 ) -> Result<(), PipelineError> {
     let anomalous = labeled.coords(labelled(labeled, region::ANOMALOUS)?);
@@ -191,13 +210,17 @@ pub fn scale(
         report,
     )?;
 
-    // For now the aortic scaling works with the vertices taken out of the RCA, also for a
-    // pullback of the LCA.
-    let removed = labelled(labeled, Vessel::Rca.removed_region())?.to_vec();
+    let removed_from = scaling::vessel_of_removed_points(vessel, |vessel| {
+        labeled.regions.get(vessel.removed_region()).map(Vec::len)
+    })?;
+    let removed = labelled(labeled, removed_from.removed_region())?;
     let aortic_scaling =
-        scaling::find_aorta_scaling(frames, cl_aorta, &labeled.coords(&removed), report)?;
+        scaling::find_aorta_scaling(frames, cl_aorta, &labeled.coords(removed), report)?;
 
-    let vessel = labeling::vessel_of_centerline(labeled, cl_vessel)?;
+    let vessel = match vessel {
+        Some(vessel) => vessel,
+        None => labeling::vessel_of_centerline(labeled, cl_vessel)?,
+    };
     let branches = labeled.branches.get(&vessel).cloned().unwrap_or_default();
     let no_branches = BTreeMap::new();
 
@@ -211,8 +234,11 @@ pub fn scale(
         report,
     )?;
 
+    // The vertices taken out of a coronary lie in the aortic wall and move with it.
     let mut aortic = labelled(labeled, region::AORTA)?.to_vec();
-    aortic.extend(&removed);
+    for vessel in Vessel::ALL {
+        aortic.extend(labeled.region(vessel.removed_region()));
+    }
     labeled.mesh.vertices = scaling::scale_region_centerline_morphing(
         &labeled.mesh.vertices,
         &aortic,
@@ -392,6 +418,8 @@ mod tests {
     fn test_label_is_the_steps_in_turn_on_oriented_centerlines() {
         let (mesh, aorta, rca, lca) = heart();
         let settings = LabelSettings::default();
+        // not the default, and not the sphere the vessels are found with
+        let radius = 2.0;
 
         let mut report = Collected::default();
         let labelled = label(
@@ -401,6 +429,7 @@ mod tests {
             &reversed(&lca),
             &[],
             &settings,
+            radius,
             0,
             &mut report,
         )
@@ -430,7 +459,7 @@ mod tests {
             &mut expected,
             &oriented_rca,
             Some(Vessel::Rca),
-            BRANCH_SPHERE_RADIUS_MM,
+            radius,
             &mut steps,
         )
         .unwrap();
@@ -438,7 +467,7 @@ mod tests {
             &mut expected,
             &oriented_lca,
             Some(Vessel::Lca),
-            BRANCH_SPHERE_RADIUS_MM,
+            radius,
             &mut steps,
         )
         .unwrap();
@@ -462,6 +491,7 @@ mod tests {
             &lca,
             &[],
             &settings,
+            BRANCH_SPHERE_RADIUS_MM,
             0,
             &mut Collected::default(),
         )
@@ -474,7 +504,14 @@ mod tests {
         let (mesh, aorta, rca, _) = heart();
         let mut labeled = LabeledMesh::new(mesh);
         let before = labeled.clone();
-        let error = scale(&mut labeled, &rca, &aorta, &[], &mut Collected::default());
+        let error = scale(
+            &mut labeled,
+            &rca,
+            &aorta,
+            &[],
+            None,
+            &mut Collected::default(),
+        );
         assert_eq!(
             error,
             Err(PipelineError::MissingLabel("anomalous_points".to_string()))
@@ -483,7 +520,14 @@ mod tests {
 
         // With the label, the search for the scaling is reached and fails without frames.
         labeled.set_region(region::ANOMALOUS, vec![0, 1, 2]);
-        let error = scale(&mut labeled, &rca, &aorta, &[], &mut Collected::default());
+        let error = scale(
+            &mut labeled,
+            &rca,
+            &aorta,
+            &[],
+            None,
+            &mut Collected::default(),
+        );
         assert!(matches!(error, Err(PipelineError::Failed(_))), "{error:?}");
     }
 
@@ -519,6 +563,7 @@ mod tests {
             &lca,
             &[],
             &LabelSettings::default(),
+            BRANCH_SPHERE_RADIUS_MM,
             0,
             &mut Collected::default(),
         )

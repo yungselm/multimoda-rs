@@ -1547,6 +1547,40 @@ class TestFindScalings:
             "\nFinding best aortic radial scaling factor...\nAortic scaling: 0.3 mm\n"
         )
 
+    def test_aorta_is_scaled_to_the_removed_points_of_the_pullback_vessel(self):
+        lumen = _ellipse(4.0, 1.0, 1.0)
+        frames = [
+            _scaling_frame(0, lumen, _ellipse(4.0, 2.3, 2.3), aortic_thickness=1.0)
+        ]
+        near, far = _ellipse(4.0, 2.0, 2.0)[:8], _ellipse(4.0, 1.5, 1.5)[:8]
+
+        def found(results, **options):
+            return find_aorta_scaling(frames, self._z_axis(), results, **options)
+
+        # the vessel that has removed points
+        assert found({"lca_removed_points": near}) == pytest.approx(0.3)
+        assert found(
+            {"rca_removed_points": [], "lca_removed_points": near}
+        ) == pytest.approx(0.3)
+        assert found(
+            {"rca_removed_points": far, "lca_removed_points": []}
+        ) == pytest.approx(0.8)
+        # both have: the vessel of the pullback has to be named
+        both = {"rca_removed_points": far, "lca_removed_points": near}
+        with pytest.raises(ValueError, match='vessel="rca" or vessel="lca"'):
+            found(both)
+        assert found(both, vessel="rca") == pytest.approx(0.8)
+        assert found(both, vessel="lca") == pytest.approx(0.3)
+        # a named vessel is taken as it is
+        with pytest.raises(KeyError, match="lca_removed_points"):
+            found({"rca_removed_points": far}, vessel="lca")
+        with pytest.raises(ValueError, match="aortic scaling: 0 points removed"):
+            found({"rca_removed_points": far, "lca_removed_points": []}, vessel="lca")
+        with pytest.raises(ValueError, match="vessel must be 'rca' or 'lca'"):
+            found(both, vessel="aorta")
+        with pytest.raises(KeyError, match="rca_removed_points or lca_removed_points"):
+            found({})
+
     def test_aorta_scaling_needs_a_wall(self):
         lumen = _ellipse(4.0, 1.0, 1.0)
         results = {"rca_removed_points": _ellipse(4.0, 2.0, 2.0)[:8]}

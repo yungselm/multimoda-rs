@@ -8,6 +8,7 @@
 //! The Python `sync_results_to_mesh` has no counterpart: here a label names vertices by their
 //! number, which stays the same when the vertices move.
 
+use crate::ccta::labeled_mesh::Vessel;
 use crate::ccta::morphing::scaling::{
     centerline_based_aortic_diameter_optimization, centerline_based_diameter_optimization,
     centerline_based_wall_diameter_optimization, morph_point,
@@ -19,6 +20,7 @@ use rayon::prelude::*;
 use rstar::primitives::GeomWithData;
 use rstar::RTree;
 use std::collections::{BTreeMap, HashMap};
+use std::fmt;
 use std::ops::Range;
 
 type Coords3 = (f64, f64, f64);
@@ -244,6 +246,75 @@ pub fn extract_wall_from_frames(frames: &[Frame]) -> Result<Option<Vec<Coords3>>
     Ok(reference)
 }
 
+/// Why [`vessel_of_removed_points`] could not say which removed points to use.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RemovedPointsError {
+    /// There is no label of this name (a `KeyError` in Python).
+    MissingLabel(String),
+    /// Vertices were taken out of both coronaries and no vessel was named (a `ValueError`
+    /// in Python).
+    Ambiguous,
+}
+
+impl fmt::Display for RemovedPointsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RemovedPointsError::MissingLabel(name) => write!(f, "there is no label '{name}'"),
+            RemovedPointsError::Ambiguous => write!(
+                f,
+                "Both '{}' and '{}' hold points: name the vessel of the pullback, \
+                 vessel=\"rca\" or vessel=\"lca\"",
+                Vessel::Rca.removed_region(),
+                Vessel::Lca.removed_region()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for RemovedPointsError {}
+
+/// The vessel whose removed points [`find_aorta_scaling`] is to be called with: the
+/// vertices taken out of that coronary where it runs in the aortic wall
+/// ([`Vessel::removed_region`]).
+///
+/// `count` gives the number of points removed from a vessel, `None` if there is no such
+/// label. A `vessel` that is given is taken, and its label has to be there. Otherwise it is
+/// the vessel that has removed points. If both have some, the pullback could be in either
+/// and the vessel has to be named. If neither has any, it is the first whose label is there,
+/// so that the search itself says that it has nothing to compare.
+pub fn vessel_of_removed_points(
+    vessel: Option<Vessel>,
+    count: impl Fn(Vessel) -> Option<usize>,
+) -> Result<Vessel, RemovedPointsError> {
+    if let Some(vessel) = vessel {
+        return match count(vessel) {
+            Some(_) => Ok(vessel),
+            None => Err(RemovedPointsError::MissingLabel(
+                vessel.removed_region().to_string(),
+            )),
+        };
+    }
+    let labelled: Vec<(Vessel, usize)> = Vessel::ALL
+        .into_iter()
+        .filter_map(|vessel| count(vessel).map(|points| (vessel, points)))
+        .collect();
+    let holding: Vec<Vessel> = labelled
+        .iter()
+        .filter(|(_, points)| *points > 0)
+        .map(|(vessel, _)| *vessel)
+        .collect();
+    match (holding.as_slice(), labelled.first()) {
+        ([vessel], _) => Ok(*vessel),
+        ([], Some((vessel, _))) => Ok(*vessel),
+        ([], None) => Err(RemovedPointsError::MissingLabel(format!(
+            "{} or {}",
+            Vessel::Rca.removed_region(),
+            Vessel::Lca.removed_region()
+        ))),
+        _ => Err(RemovedPointsError::Ambiguous),
+    }
+}
+
 /// The radius adjustment in mm of the aortic region that brings `intramural_points` (the
 /// vertices taken out of the coronary where it runs in the aortic wall) closest to the wall
 /// of the pullback (see [`extract_wall_from_frames`]).
@@ -425,6 +496,46 @@ mod tests {
 
     fn v(x: f64, y: f64, z: f64) -> Vector3<f64> {
         Vector3::new(x, y, z)
+    }
+
+    #[test]
+    fn test_removed_points_are_those_of_the_vessel_that_has_some() {
+        let of = |vessel, rca: Option<usize>, lca: Option<usize>| {
+            vessel_of_removed_points(vessel, |v| match v {
+                Vessel::Rca => rca,
+                Vessel::Lca => lca,
+            })
+        };
+        let missing = |name: &str| Err(RemovedPointsError::MissingLabel(name.to_string()));
+
+        // the vessel that has removed points
+        assert_eq!(of(None, Some(4), Some(0)), Ok(Vessel::Rca));
+        assert_eq!(of(None, Some(0), Some(4)), Ok(Vessel::Lca));
+        assert_eq!(of(None, None, Some(4)), Ok(Vessel::Lca));
+        // neither has: the first label there is, for the search to say it has nothing
+        assert_eq!(of(None, Some(0), Some(0)), Ok(Vessel::Rca));
+        assert_eq!(of(None, None, Some(0)), Ok(Vessel::Lca));
+        assert_eq!(
+            of(None, None, None),
+            missing("rca_removed_points or lca_removed_points")
+        );
+        // both have: the vessel has to be named
+        assert_eq!(
+            of(None, Some(4), Some(2)),
+            Err(RemovedPointsError::Ambiguous)
+        );
+        let asked = RemovedPointsError::Ambiguous.to_string();
+        assert!(
+            asked.contains("vessel=\"rca\" or vessel=\"lca\""),
+            "{asked}"
+        );
+        assert_eq!(of(Some(Vessel::Lca), Some(4), Some(2)), Ok(Vessel::Lca));
+        // a named vessel is taken as it is, and its label has to be there
+        assert_eq!(of(Some(Vessel::Lca), Some(4), Some(0)), Ok(Vessel::Lca));
+        assert_eq!(
+            of(Some(Vessel::Lca), Some(4), None),
+            missing("lca_removed_points")
+        );
     }
 
     /// Branch 0 along x at y = 0, branch 1 along x at y = 10.

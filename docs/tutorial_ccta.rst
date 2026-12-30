@@ -471,6 +471,11 @@ intravascular geometry:
         results=results,
     )
 
+The CCTA vertices compared are the ones removed from the coronary of the pullback:
+``"rca_removed_points"`` or ``"lca_removed_points"``, whichever holds points.  If both
+coronaries have an acute takeoff and both lists hold points, name the vessel of the pullback
+with ``vessel="rca"`` or ``vessel="lca"``.
+
 Aortic wall scaling
 """"""""""""""""""""
 

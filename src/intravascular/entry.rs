@@ -810,7 +810,7 @@ pub fn single_processing_rs(
             output::write_obj_mesh_without_uv(
                 &contours,
                 obj_path.to_str().unwrap(),
-                mtl_path.to_str().unwrap(),
+                &mtl_filename,
                 watertight,
             )
             .context(format!("Failed to write OBJ for {type_name}"))?;

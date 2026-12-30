@@ -137,13 +137,15 @@ def find_aorta_scaling(
     frames: list[PyFrame],
     cl_aorta: PyCenterline,
     results: dict,
+    vessel: str | None = None,
 ) -> float:
     """Compute the optimal radial scaling factor for the aortic region.
 
     Extracts reconstructed wall points from the intravascular frames (using
     ``aortic_thickness`` and the ``"Wall"`` extras) as a reference, then finds
-    the factor that best aligns the removed RCA points to those references.
-    Runs in Rust.
+    the factor that best aligns the points removed from the coronary of the
+    pullback (``"rca_removed_points"`` or ``"lca_removed_points"``) to those
+    references. Runs in Rust.
 
     Only the half of the ``"Wall"`` contour on the side of the coronary is
     used (``point_index`` below half the number of lumen points): the lumen
@@ -159,7 +161,12 @@ def find_aorta_scaling(
     cl_aorta : PyCenterline
         Centerline of the aortic region.
     results : dict
-        Labelled results dictionary containing ``"rca_removed_points"``.
+        Labelled results dictionary containing ``"rca_removed_points"`` or
+        ``"lca_removed_points"``.
+    vessel : str, optional
+        Coronary of the pullback, ``"rca"`` or ``"lca"``: its removed points
+        are compared.  By default the vessel that has removed points; it has
+        to be given if both have.
 
     Returns
     -------
@@ -168,12 +175,16 @@ def find_aorta_scaling(
 
     Raises
     ------
+    KeyError
+        If *results* has neither ``"rca_removed_points"`` nor
+        ``"lca_removed_points"``, or not those of *vessel*.
     ValueError
-        If no frame has an ``aortic_thickness``, if a frame that has one has
-        no ``"Wall"`` extras or empty ones, if *cl_aorta* has no points, or if
-        there is nothing to compare: ``"rca_removed_points"`` is empty.
+        If both hold points and no *vessel* is given, if no frame has an
+        ``aortic_thickness``, if a frame that has one has no ``"Wall"`` extras
+        or empty ones, if *cl_aorta* has no points, or if there is nothing to
+        compare: the removed points are empty.
     """
-    return _find_aorta_scaling(frames, cl_aorta, results)
+    return _find_aorta_scaling(frames, cl_aorta, results, vessel)
 
 
 def find_aortic_wall_scaling(

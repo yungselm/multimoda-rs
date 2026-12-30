@@ -9,6 +9,11 @@ use crate::types::native::contour::{Contour, ContourType};
 use crate::types::native::geometry::Geometry;
 use rayon::prelude::*;
 
+/// Writes the contours as one OBJ mesh to `filename`.
+///
+/// `mtl_filename` is the name of the material file as it lies next to the OBJ file, without
+/// a folder: it goes into the `mtllib` line as it is, and a path there would only be found
+/// on the machine and in the folder the file was written in.
 pub fn write_obj_mesh(
     contours: &[Contour],
     uv_coords: &[(f64, f64)],
