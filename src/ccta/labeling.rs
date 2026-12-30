@@ -10,4 +10,6 @@ pub mod topology;
 
 pub use anomalous::label_anomalous_region;
 pub use branches::{label_branches, label_branches_pair, vessel_of_centerline};
-pub use geometry::{label_geometry, CoronarySettings, LabelSettings};
+pub use geometry::{
+    label_geometry, provided_ccta_mesh, read_ccta_mesh, CoronarySettings, LabelSettings,
+};

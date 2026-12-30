@@ -63,9 +63,9 @@ def label(
 
     Parameters
     ----------
-    path_ccta_geometry : Path or str
-        Path to the CCTA surface mesh file (any format supported by
-        :func:`multimodars.io.read_geometrical.read_mesh`).
+    path_ccta_geometry : Path, str or trimesh.Trimesh
+        Path to the CCTA surface mesh, an STL file read with
+        :func:`multimodars.io.read_geometrical.read_mesh`, or the mesh itself.
     path_centerline_aorta : PyCenterline, Path, str, or numpy.ndarray
         Aortic centerline: a ``.vtp`` file path, a CSV file path (comma-delimited,
         columns: x, y, z, …), an existing ``PyCenterline``, or an array of points.

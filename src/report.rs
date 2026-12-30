@@ -58,6 +58,34 @@ pub fn python_float(value: f64) -> String {
     format!("{digits}e{sign}{:02}", exponent.abs())
 }
 
+/// `text` the way Python shows a string in a message (`repr`): in single quotes, or in double
+/// quotes if it holds a single quote and no double one, with backslashes doubled.
+pub fn python_repr(text: &str) -> String {
+    let quote = if text.contains('\'') && !text.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
+    let mut shown = String::with_capacity(text.len() + 2);
+    shown.push(quote);
+    for c in text.chars() {
+        match c {
+            '\\' => shown.push_str("\\\\"),
+            '\n' => shown.push_str("\\n"),
+            '\r' => shown.push_str("\\r"),
+            '\t' => shown.push_str("\\t"),
+            c if c == quote => {
+                shown.push('\\');
+                shown.push(c);
+            }
+            c if c.is_control() => shown.push_str(&format!("\\x{:02x}", c as u32)),
+            c => shown.push(c),
+        }
+    }
+    shown.push(quote);
+    shown
+}
+
 /// `value` rounded to two decimals the way `numpy.round(value, 2)` does it: times 100, to the
 /// nearest whole number (a half to the even one), divided by 100.
 pub fn rounded_to_cents(value: f64) -> f64 {
@@ -84,6 +112,22 @@ impl Report for Collected {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_strings_read_like_python() {
+        for (text, shown) in [
+            ("all.stl", "'all.stl'"),
+            ("", "''"),
+            ("it's", "\"it's\""),
+            ("say \"hi\"", "'say \"hi\"'"),
+            ("it's \"both\"", "'it\\'s \"both\"'"),
+            ("C:\\data\\a.obj", "'C:\\\\data\\\\a.obj'"),
+            ("a\nb\tc\u{1}", "'a\\nb\\tc\\x01'"),
+            ("Zürich", "'Zürich'"),
+        ] {
+            assert_eq!(python_repr(text), shown);
+        }
+    }
 
     #[test]
     fn test_floats_read_like_python() {

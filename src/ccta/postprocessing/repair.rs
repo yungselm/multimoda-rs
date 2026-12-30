@@ -455,7 +455,7 @@ pub fn fix_normals(mesh: &mut SurfaceMesh) {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub fn p(x: f64, y: f64, z: f64) -> Vector3<f64> {

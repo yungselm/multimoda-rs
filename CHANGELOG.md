@@ -249,6 +249,39 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   `fix_and_remesh_stitched_mesh`, `postprocess_stitched_mesh` and `filter_taubin`, and below
   it `repair` (`make_manifold`, `fix_normals`, `is_watertight`), `holes` (`hole_loops`,
   `close_holes`) and `remesh` (`remesh_uniform` with `RemeshSettings`).
+- Geometry files are read and written in Rust: `read_mesh`
+  (`multimodars.io.read_geometrical`), `export_section_stl` and `centerline_to_obj`
+  (`multimodars.io.write_geometries`) each make one call to the extension, and so does
+  `label_geometry`, which takes the mesh as a file or as an object as before. The STL reader
+  and writer are our own and no longer trimesh's. On 23 test files and the 7 STL files of the
+  example data `read_mesh` gives the same vertices and faces as before for every file that
+  holds a mesh (binary and text, several solids, double and flat faces, mixed winding, small
+  holes), and the files `export_section_stl` writes for the labelled example mesh are the
+  same byte for byte. What differs:
+  - `read_mesh` reads STL files only. Any other file type is a `RuntimeError` that says so;
+    before, trimesh also read e.g. `.obj` and `.ply`. To label such a mesh, load it with
+    trimesh and pass the mesh to `label_geometry` or `multimodars.ccta.label`.
+  - A file that is no STL file is a `RuntimeError`: one that was cut off or has bytes too
+    many, an empty one, a text file without `endsolid`. Before, each came back as a mesh
+    without faces and the warning that it is not watertight. A file that says it holds no
+    triangle still does.
+  - The mesh `read_mesh` returns is a plain `trimesh.Trimesh` of the vertices and faces. It
+    no longer has the file name in its `metadata` and the normals of the file as its face
+    normals.
+  - The texts of the errors for a file that cannot be read differ. The types are the same.
+  - `export_section_stl` computes the normals it writes from the faces. Before, a mesh that
+    was given its normals (e.g. `trimesh.creation.box`) had those written, which differ from
+    the computed ones in the sign of a zero.
+  - `export_section_stl` looks for `results["mesh"]` before it makes the folder.
+  - `centerline_to_obj` writes `\n` line ends on every system and shows the path in its
+    message as a string also when a `pathlib.Path` was passed. A `cl` that is no
+    `PyCenterline` is still a `TypeError`, with the text of the extension.
+  - Errors of the operating system are raised as the same types (`FileNotFoundError`,
+    `FileExistsError`, ...) with the text `<what> (os error <n>): '<path>'`.
+- New in the core: `io` with `stl` (`parse_stl`, `binary_stl`), `read_geometrical`
+  (`read_mesh`, `ReadMeshError`) and `write_geometries` (`export_section_stl`,
+  `centerline_to_obj`, `ExportError`); `ccta::labeling::read_ccta_mesh` and
+  `provided_ccta_mesh` for the messages of `label_geometry`; `report::python_repr`.
 
 ## [0.14.0]
 

@@ -6,7 +6,8 @@ Covers:
                 label-smoothing step), keep_largest_connected_component
                 (island-point filter for find_points_by_cl_region's
                 proximal/distal/anomalous output)
-  - labeling.core: label_anomalous_region (on the example data per branch;
+  - labeling.core: label_geometry (the mesh from a file or as an object),
+                label_anomalous_region (on the example data per branch;
                 the label bookkeeping is tested in Rust,
                 src/ccta/labeling/anomalous.rs), label_branches (partition
                 into branches), and how both read and write the results dict
@@ -3273,6 +3274,61 @@ def example_labelled(example_centerlines):
         control_plot=False,
     )
     return mm.label_branches_pair(rca, lca, results)
+
+
+class TestLabelGeometryMeshSource:
+    _LABELS = (
+        "aorta_points",
+        "rca_points",
+        "lca_points",
+        "rca_removed_points",
+        "lca_removed_points",
+    )
+
+    def test_file_and_mesh_give_the_same_labels(self, example_centerlines, capsys):
+        ao, rca, lca = example_centerlines
+        capsys.readouterr()
+        from_file = mm.label_geometry(
+            _EXAMPLE_DATA / "NARCO_119.stl", ao, rca, lca, control_plot=False
+        )
+        printed = capsys.readouterr().out.splitlines()
+        assert printed[0] == "Loaded mesh: 25171 vertices, 50338 faces"
+        mesh = from_file["mesh"]
+        assert isinstance(mesh, trimesh.Trimesh)
+        assert mesh.is_watertight
+
+        from_mesh = mm.label_geometry(mesh, ao, rca, lca, control_plot=False)
+        printed = capsys.readouterr().out.splitlines()
+        assert printed[0] == "Using provided mesh: 25171 vertices, 50338 faces"
+        assert from_mesh["mesh"] is mesh
+        assert set(from_file) == set(from_mesh) == {"mesh", *self._LABELS}
+        for key in self._LABELS:
+            assert from_file[key] == from_mesh[key], key
+        assert sum(len(from_file[key]) for key in self._LABELS) == len(mesh.vertices)
+
+    def test_missing_file_is_named_before_the_error(
+        self, example_centerlines, tmp_path, capsys
+    ):
+        ao, rca, lca = example_centerlines
+        capsys.readouterr()
+        path = tmp_path / "missing.stl"
+        with pytest.raises(FileNotFoundError) as error:
+            mm.label_geometry(str(path), ao, rca, lca, control_plot=False)
+        assert str(error.value) == f"Geometry file not found: {path}"
+        assert capsys.readouterr().out == (
+            f"Error reading CCTA mesh from {path}: Geometry file not found: {path}\n"
+        )
+
+    def test_file_that_is_no_mesh(self, example_centerlines, tmp_path, capsys):
+        ao, rca, lca = example_centerlines
+        capsys.readouterr()
+        path = tmp_path / "words.stl"
+        path.write_text("no mesh in here\n")
+        with pytest.raises(RuntimeError, match="not an STL file"):
+            mm.label_geometry(path, ao, rca, lca, control_plot=False)
+        assert capsys.readouterr().out.startswith(
+            f"Error reading CCTA mesh from {path}: Failed to load mesh from {path}: "
+        )
 
 
 class TestLabelBranches:

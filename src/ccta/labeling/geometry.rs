@@ -7,11 +7,44 @@ use super::coronary::{
 use super::pullback::clean_up_non_section_points;
 use crate::ccta::discretizing::{coord_key, SurfaceMesh};
 use crate::ccta::labeled_mesh::{region, LabeledMesh, Vessel};
+use crate::io::read_geometrical::{read_mesh, ReadMeshError};
 use crate::report::Report;
 use crate::types::native::Centerline;
 use std::collections::HashSet;
+use std::path::Path;
 
 type Coords3 = (f64, f64, f64);
+
+/// The mesh to label, read from the file at `path` with [`read_mesh`]. Says how large the
+/// mesh is, or why it could not be read before that error is returned.
+pub fn read_ccta_mesh(path: &Path, report: &mut dyn Report) -> Result<SurfaceMesh, ReadMeshError> {
+    match read_mesh(path, report) {
+        Ok(mesh) => {
+            report.info(&format!(
+                "Loaded mesh: {} vertices, {} faces",
+                mesh.vertices.len(),
+                mesh.faces.len()
+            ));
+            Ok(mesh)
+        }
+        Err(error) => {
+            report.info(&format!(
+                "Error reading CCTA mesh from {}: {error}",
+                path.display()
+            ));
+            Err(error)
+        }
+    }
+}
+
+/// Says how large a mesh to label is that was handed over and not read from a file.
+pub fn provided_ccta_mesh(mesh: &SurfaceMesh, report: &mut dyn Report) {
+    report.info(&format!(
+        "Using provided mesh: {} vertices, {} faces",
+        mesh.vertices.len(),
+        mesh.faces.len()
+    ));
+}
 
 /// How one coronary is found on the mesh.
 #[derive(Debug, Clone, PartialEq)]

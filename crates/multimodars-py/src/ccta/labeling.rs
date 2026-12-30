@@ -2,7 +2,8 @@
 //! branches and the pullback segment. The mesh itself is not changed.
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::results::{labeled_mesh, new_results, surface_mesh, write_labels, Labels};
+use super::results::{labeled_mesh, new_results, surface_mesh, trimesh, write_labels, Labels};
+use crate::io::{python_path, read_mesh_error};
 use crate::report::PyReport;
 use crate::types::{PyCenterline, PyFrame};
 use multimodars::ccta::labeled_mesh::Vessel;
@@ -43,25 +44,26 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 /// Label the vertices of a mesh as aorta, RCA or LCA.
 ///
-/// The computation behind :func:`multimodars.label_geometry`, which loads the mesh and
-/// documents the parameters.
+/// The computation behind :func:`multimodars.label_geometry`, which documents the
+/// parameters.
 ///
 /// Parameters
 /// ----------
-/// mesh : trimesh.Trimesh
-///     The CCTA surface mesh.
+/// path_ccta_geometry : Path, str or trimesh.Trimesh
+///     The CCTA surface mesh, or the STL file to read it from with
+///     :func:`multimodars.io.read_geometrical.read_mesh`.
 /// centerline_aorta, centerline_rca, centerline_lca : PyCenterline
 ///     Prepared centerlines.
 ///
 /// Returns
 /// -------
 /// dict
-///     ``"mesh"`` (the object passed in) and the vertex lists ``"aorta_points"``,
+///     ``"mesh"`` (the object passed in, or the mesh read) and the vertex lists ``"aorta_points"``,
 ///     ``"rca_points"``, ``"lca_points"``, ``"rca_removed_points"`` and
 ///     ``"lca_removed_points"``, each in the order of the mesh vertices.
 #[pyfunction]
 #[pyo3(signature = (
-    mesh, centerline_aorta, centerline_rca, centerline_lca,
+    path_ccta_geometry, centerline_aorta, centerline_rca, centerline_lca,
     acute_takeoff_rca = false, acute_takeoff_lca = false,
     range_mm_takeoff_rca = 60.0, range_mm_takeoff_lca = 60.0,
     step_size_mm = 1.0,
@@ -70,7 +72,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 ))]
 pub fn label_geometry<'py>(
     py: Python<'py>,
-    mesh: &Bound<'py, PyAny>,
+    path_ccta_geometry: &Bound<'py, PyAny>,
     centerline_aorta: &PyCenterline,
     centerline_rca: &PyCenterline,
     centerline_lca: &PyCenterline,
@@ -98,15 +100,29 @@ pub fn label_geometry<'py>(
         tolerance: tolerance_float,
     };
     let mut report = PyReport::new(py);
+    let given = path_ccta_geometry.is_instance(&py.import("trimesh")?.getattr("Trimesh")?)?;
+    let (surface, mesh) = if given {
+        let surface = surface_mesh(path_ccta_geometry)?;
+        labeling::provided_ccta_mesh(&surface, &mut report);
+        (surface, path_ccta_geometry.clone())
+    } else {
+        // What reading the file warns about is a RuntimeWarning, as it is in `read_mesh`.
+        let path = python_path(py, path_ccta_geometry)?;
+        let mut reading = PyReport::with_runtime_warnings(py);
+        let read = labeling::read_ccta_mesh(&path, &mut reading);
+        let surface = reading.finish_with(read.map_err(read_mesh_error))?;
+        let mesh = trimesh(py, &surface)?;
+        (surface, mesh)
+    };
     let labeled = labeling::label_geometry(
-        surface_mesh(mesh)?,
+        surface,
         &centerline_aorta.to_rust_centerline(),
         &centerline_rca.to_rust_centerline(),
         &centerline_lca.to_rust_centerline(),
         &settings,
         &mut report,
     );
-    new_results(mesh, &report.finish(labeled)?)
+    new_results(&mesh, &report.finish(labeled)?)
 }
 
 /// Split a coronary's vertices into one label per centerline branch.

@@ -3,6 +3,7 @@
 
 mod ccta;
 mod intravascular;
+mod io;
 mod report;
 mod types;
 
@@ -47,6 +48,7 @@ fn python_module(_py: Python, m: pyo3::prelude::Bound<'_, PyModule>) -> PyResult
     ccta::regions::register(&m)?;
     ccta::scaling::register(&m)?;
     ccta::stitching::register(&m)?;
+    io::register(&m)?;
 
     // Updated class registration
     m.add_class::<PyInputData>()?;

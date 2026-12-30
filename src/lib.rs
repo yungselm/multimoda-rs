@@ -8,5 +8,6 @@
 
 pub mod ccta;
 pub mod intravascular;
+pub mod io;
 pub mod report;
 pub mod types;

@@ -1149,7 +1149,7 @@ def sync_tree_to_mesh(
     k: int = ...,
 ) -> PyDiscretizedVesselTree: ...
 def label_geometry(
-    mesh: object,
+    path_ccta_geometry: object,
     centerline_aorta: PyCenterline,
     centerline_rca: PyCenterline,
     centerline_lca: PyCenterline,
@@ -1241,6 +1241,18 @@ def postprocess_stitched_mesh(
     nu: float = ...,
     verbose: bool = ...,
 ) -> trimesh.Trimesh: ...
+
+# ---------------------------------------------------------------------------
+# Geometry files
+# ---------------------------------------------------------------------------
+
+def read_mesh(path: Path | str) -> trimesh.Trimesh: ...
+def centerline_to_obj(cl: PyCenterline, filename: Path | str) -> None: ...
+def export_section_stl(
+    results: dict,
+    type: str = ...,
+    output_dir: Path | str | None = ...,
+) -> None: ...
 def cut_mesh_at_contour(
     vertices: list[tuple[float, float, float]],
     faces: list[list[int]],

@@ -1,7 +1,7 @@
 //! Hands the messages of the core to Python.
 
 use multimodars::report::Report;
-use pyo3::exceptions::PyUserWarning;
+use pyo3::exceptions::{PyRuntimeWarning, PyUserWarning};
 use pyo3::prelude::*;
 use std::ffi::CString;
 
@@ -13,11 +13,26 @@ use std::ffi::CString;
 pub struct PyReport<'py> {
     py: Python<'py>,
     error: Option<PyErr>,
+    /// Raise warnings as a `RuntimeWarning` and not as a `UserWarning`.
+    runtime_warnings: bool,
 }
 
 impl<'py> PyReport<'py> {
     pub fn new(py: Python<'py>) -> Self {
-        Self { py, error: None }
+        Self {
+            py,
+            error: None,
+            runtime_warnings: false,
+        }
+    }
+
+    /// A report that raises what looked wrong as a `RuntimeWarning`, for the functions that
+    /// did so in Python.
+    pub fn with_runtime_warnings(py: Python<'py>) -> Self {
+        Self {
+            runtime_warnings: true,
+            ..Self::new(py)
+        }
     }
 
     /// The result of the computation, unless it or one of its messages failed. An error of
@@ -62,7 +77,11 @@ impl Report for PyReport<'_> {
         }
         // A message cannot hold a NUL byte as a C string.
         let text = CString::new(message.replace('\0', " ")).unwrap_or_default();
-        let category = self.py.get_type::<PyUserWarning>();
+        let category = if self.runtime_warnings {
+            self.py.get_type::<PyRuntimeWarning>().into_any()
+        } else {
+            self.py.get_type::<PyUserWarning>().into_any()
+        };
         let warned = PyErr::warn(self.py, &category, &text, 1);
         self.keep(warned);
     }

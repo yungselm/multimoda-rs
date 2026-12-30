@@ -835,7 +835,7 @@ fn joined(meshes: &[&SurfaceMesh]) -> SurfaceMesh {
 
 /// The faces without those that have the vertices of an earlier one
 /// (`trimesh.Trimesh.unique_faces`).
-fn unique_faces(faces: &[[usize; 3]]) -> Vec<[usize; 3]> {
+pub(crate) fn unique_faces(faces: &[[usize; 3]]) -> Vec<[usize; 3]> {
     let mut seen = HashSet::with_capacity(faces.len());
     faces
         .iter()
@@ -850,7 +850,7 @@ fn unique_faces(faces: &[[usize; 3]]) -> Vec<[usize; 3]> {
 
 /// The faces that are higher than `height` over both edges at their first vertex
 /// (`trimesh.Trimesh.nondegenerate_faces` with `tol.merge` at `height`).
-fn nondegenerate_faces(mesh: &SurfaceMesh, height: f64) -> Vec<[usize; 3]> {
+pub(crate) fn nondegenerate_faces(mesh: &SurfaceMesh, height: f64) -> Vec<[usize; 3]> {
     mesh.faces
         .iter()
         .filter(|face| {
@@ -867,7 +867,7 @@ fn nondegenerate_faces(mesh: &SurfaceMesh, height: f64) -> Vec<[usize; 3]> {
 
 /// The mesh with the vertices that agree to `digits` decimals made one, the first of them
 /// (`trimesh.Trimesh.merge_vertices`). Vertices no face uses are left out.
-fn merge_vertices(mesh: &SurfaceMesh, digits: i32) -> SurfaceMesh {
+pub(crate) fn merge_vertices(mesh: &SurfaceMesh, digits: i32) -> SurfaceMesh {
     let mut referenced = vec![mesh.faces.is_empty(); mesh.vertices.len()];
     for &v in mesh.faces.iter().flatten() {
         referenced[v] = true;
@@ -896,7 +896,7 @@ fn merge_vertices(mesh: &SurfaceMesh, digits: i32) -> SurfaceMesh {
 }
 
 /// The mesh without the vertices no face uses.
-fn without_unreferenced_vertices(mesh: &SurfaceMesh) -> SurfaceMesh {
+pub(crate) fn without_unreferenced_vertices(mesh: &SurfaceMesh) -> SurfaceMesh {
     let mut referenced = vec![false; mesh.vertices.len()];
     for &v in mesh.faces.iter().flatten() {
         referenced[v] = true;
@@ -944,7 +944,7 @@ fn is_watertight(mesh: &SurfaceMesh) -> bool {
 ///
 /// A hole is a cycle of edges that belong to one face only. A four-sided one is split along
 /// the diagonal trimesh takes. The new faces are wound against the faces around them.
-fn fill_small_holes(mesh: &mut SurfaceMesh) {
+pub(crate) fn fill_small_holes(mesh: &mut SurfaceMesh) {
     if mesh.faces.len() < 3 {
         return;
     }

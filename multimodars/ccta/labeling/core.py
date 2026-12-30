@@ -4,7 +4,6 @@ from pathlib import Path
 
 import trimesh
 
-from ...io.read_geometrical import read_mesh
 from ...multimodars import PyCenterline
 from ...multimodars import label_anomalous_region as _label_anomalous_region
 from ...multimodars import label_branches as _label_branches
@@ -42,9 +41,9 @@ def label_geometry(
 
     Parameters
     ----------
-    path_ccta_geometry : Path or str
-        Path to the CCTA surface mesh file (any format supported by
-        :func:`multimodars.io.read_geometrical.read_mesh`).
+    path_ccta_geometry : Path, str or trimesh.Trimesh
+        Path to the CCTA surface mesh, an STL file read with
+        :func:`multimodars.io.read_geometrical.read_mesh`, or the mesh itself.
     centerline_aorta : PyCenterline
         Aortic centerline. Used as-is - load and prepare it beforehand (branch
         extraction, trimming, resampling, orientation, smoothing), e.g. with
@@ -99,27 +98,14 @@ def label_geometry(
 
     Raises
     ------
-    Exception
-        Re-raises any error that occurs while reading the mesh or centerline
-        files, after printing a descriptive message.
+    FileNotFoundError
+        If there is no file at *path_ccta_geometry*.
+    RuntimeError
+        If the file is not an STL file or cannot be read. Both are raised
+        after printing a descriptive message.
     """
-    if isinstance(path_ccta_geometry, trimesh.Trimesh):
-        mesh = path_ccta_geometry
-        print(
-            f"Using provided mesh: {len(mesh.vertices)} vertices, {len(mesh.faces)} faces"
-        )
-    else:
-        try:
-            mesh = read_mesh(path_ccta_geometry)
-            print(
-                f"Loaded mesh: {len(mesh.vertices)} vertices, {len(mesh.faces)} faces"
-            )
-        except Exception as e:
-            print(f"Error reading CCTA mesh from {path_ccta_geometry}: {e}")
-            raise
-
     results = _label_geometry(
-        mesh,
+        path_ccta_geometry,
         centerline_aorta,
         centerline_rca,
         centerline_lca,

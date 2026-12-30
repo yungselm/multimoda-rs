@@ -4,6 +4,6 @@ pub mod labeling;
 pub mod morphing;
 pub mod postprocessing;
 pub mod regions;
-mod results;
+pub(crate) mod results;
 pub mod scaling;
 pub mod stitching;
