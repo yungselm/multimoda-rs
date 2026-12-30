@@ -5,6 +5,18 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- A C interface: the crate `crates/multimodars-capi` builds `libmultimodars_c` (shared and
+  static) with the header `crates/multimodars-capi/include/multimodars.h`. Its 97 functions are
+  those of the Python package that a fusion needs (centerlines, labelling, the vessel tree,
+  pullbacks and their alignment, scaling, removal, the stitch, remeshing, flat cuts), with the
+  same names behind an `mm_` prefix. A function returns a status and `mm_last_error()` the
+  reason of a failure; messages go to a handler the caller sets. See the README of the crate.
+- In the core: `Centerline::get_branch` (the logic was in the Python binding, which now calls
+  it; `PyCenterline.get_branch` returns what it did) and
+  `ccta::stitching::stitch::stitched_labels`, the labels of a mesh on the mesh stitched from
+  it, by vertex.
+
 ### Changed
 - The Rust code is a workspace of two crates. The crate at the repository root is the core and no
   longer depends on PyO3; the PyO3 classes and functions moved to `crates/multimodars-py`, which
@@ -370,6 +382,26 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   radius of the sphere the coronary vertices are split per branch with. It was fixed at
   3.0 mm: `bounding_sphere_radius_mm_rca` / `_lca` are only the spheres the vessels are
   found with. In the core it is the argument `branch_sphere_radius_mm` of `ccta::label`.
+- Removed from the extension `multimodars.multimodars`: ten functions that the package no
+  longer calls since its steps run in the core. None was exported by `multimodars` itself,
+  and the core functions behind them stay:
+  `find_aortic_points`, `final_reclassification`, `clean_outlier_points`,
+  `find_points_by_cl_region`, `keep_largest_connected_component`, `remove_occluded_points`,
+  `vessel_of_centerline`, `adjust_radius_centerline_morphing`, `find_aortic_scaling` and
+  `fix_mesh_winding`. Use `label_geometry`, `label_anomalous_region`,
+  `scale_region_centerline_morphing`, `find_aorta_scaling` and `fix_and_remesh_stitched_mesh`
+  instead. `cut_mesh_at_contour` and `fill_holes_fan` stay, as they are documented.
+  The Python tests of the removed functions are removed where the same cases are tested in
+  the core (`src/ccta/labeling/coronary.rs`, `branches.rs`, `topology.rs`).
+- `label_geometry` (and with it `ccta.label`) prints two more lines per vessel with an acute
+  takeoff, "Total faces to exclude: N" and "Excluded N faces, removed M points (...)". They
+  were written straight to the standard output of the process, which a notebook does not
+  show; now they come through Python's `print` in their place among the other lines.
+- Reading a pullback folder no longer writes "process_directory: unknown mapping name
+  'catheter', skipping" to stderr on every call: the catheter has no file to read.
+- `to_obj` and `PyGeometry.downsample` are computed in the core (`intravascular::to_object::
+  to_obj`, `Geometry::downsample`); the extension only converts. Same files and same
+  geometries (20 downsampled geometries and 68 OBJ files compared byte for byte).
 - `find_sharp_angles` prints its line from the extension (new function `find_sharp_angles`
   there); the Python function calls it and plots.
 - The default `contour_types` (lumen, catheter, wall) and `labels` (none) of the
@@ -401,6 +433,13 @@ This project adheres to [Semantic Versioning](https://semver.org/).
   (`mtllib lumen.mtl`). They held the path of the output folder as it was given, which
   no longer leads to the file once the folder is moved or sent on. The OBJ files of
   `from_file_*` / `from_array_*` already did this.
+- Every material file defines the material its OBJ file uses. The OBJ files say
+  `usemtl displacement_material`, but only the lumen and EEM material files of
+  `from_file_*` / `from_array_*` defined that name: the catheter and wall files defined
+  `black_material` and `transparent_material`, and all files of `to_obj` and of a single
+  pullback defined `material`, so a viewer showed those meshes without their colour. Only the
+  first line of the `.mtl` files changes; the OBJ files are the same. New in the core:
+  `intravascular::io::output::MATERIAL_NAME`.
 - The two tests in `tests/test_wrappers.py` run. They called `from_array_single` and
   `from_file_single` with arguments that do not exist, caught the error and skipped.
 - The points of a geometry say which frame they are on. In every geometry the package

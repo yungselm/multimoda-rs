@@ -62,6 +62,31 @@ impl Centerline {
             .collect()
     }
 
+    /// Branch `branch_id` alone, as a centerline of its own: its points in order, numbered
+    /// as branch 0. Everything else of a point stays as it is, its `point_index` and tangent
+    /// too. See [`Centerline::branch_path`] for the branch together with the way to it.
+    ///
+    /// Fails if no point belongs to the branch.
+    pub fn get_branch(&self, branch_id: u32) -> Result<Centerline, String> {
+        let points: Vec<CenterlinePoint> = self
+            .points
+            .iter()
+            .filter(|point| point.branch_id == branch_id)
+            .cloned()
+            .map(|mut point| {
+                point.branch_id = 0;
+                point
+            })
+            .collect();
+        if points.is_empty() {
+            return Err(format!("branch_id {branch_id} not found in centerline"));
+        }
+        Ok(Centerline {
+            points,
+            branch_start_indices: vec![0],
+        })
+    }
+
     /// Parent of every branch, indexed by branch id: the lower-numbered branch holding the
     /// point nearest to the branch's junction end (the rule [`Centerline::branch_path`]
     /// follows). `None` for branch 0 and for removed branches.
@@ -2083,6 +2108,35 @@ mod centerline_tests {
 
     fn main_along_z() -> Vec<(f64, f64, f64)> {
         (0..=10).map(|z| (0.0, 0.0, z as f64)).collect()
+    }
+
+    #[test]
+    fn test_get_branch_is_the_branch_alone_numbered_zero() {
+        let main = main_along_z();
+        let side: Vec<_> = (1..=5).map(|x| (x as f64, 0.0, 5.0)).collect();
+        let centerline = make_multi_branch(&[&main, &side]);
+
+        let alone = centerline.get_branch(1).unwrap();
+        assert_eq!(coords(&alone), side);
+        assert_eq!(alone.branch_start_indices, vec![0]);
+        assert!(alone.points.iter().all(|p| p.branch_id == 0));
+        // A point is not renumbered within its branch.
+        let kept: Vec<u32> = alone
+            .points
+            .iter()
+            .map(|p| p.contour_point.point_index)
+            .collect();
+        let before: Vec<u32> = centerline.points[main.len()..]
+            .iter()
+            .map(|p| p.contour_point.point_index)
+            .collect();
+        assert_eq!(kept, before);
+
+        assert_eq!(coords(&centerline.get_branch(0).unwrap()), main);
+        assert_eq!(
+            centerline.get_branch(7).unwrap_err(),
+            "branch_id 7 not found in centerline"
+        );
     }
 
     #[test]

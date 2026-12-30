@@ -46,6 +46,8 @@ parts/
 sdist/
 var/
 include/
+# The header of the C interface is not one of a virtual environment.
+!crates/multimodars-capi/include/
 man/
 *.egg-info/
 .installed.cfg

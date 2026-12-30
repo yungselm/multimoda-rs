@@ -1,0 +1,17 @@
+# The C interface: multimodars as a library any language with a C ABI can load. The header is
+# `include/multimodars.h`.
+[package]
+name = "multimodars-capi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+name = "multimodars_c"
+# The shared and the static library for C, and the Rust library the tests call.
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+multimodars = { path = "../.." }
+nalgebra = "0.35.0"

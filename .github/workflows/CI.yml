@@ -65,10 +65,6 @@ jobs:
           python-version: 3.12.x
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update -o Acquire::Retries=3
-          sudo apt-get install -y -o Acquire::Retries=3 libopengl0
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
@@ -135,7 +131,7 @@ jobs:
       - name: Run Rust tests
         env:
           RUSTC_WRAPPER: ""
-        run: cargo test --all --release --verbose
+        run: cargo test --workspace --release --verbose
       - name: Upload wheels
         uses: actions/upload-artifact@v4
         with:
@@ -175,7 +171,7 @@ jobs:
           sccache: 'false'
           manylinux: musllinux_1_2
       - name: Run Rust tests
-        run: cargo test --all --release --verbose
+        run: cargo test --workspace --release --verbose
       - name: Upload wheels
         uses: actions/upload-artifact@v4
         with:
@@ -209,7 +205,7 @@ jobs:
           args: --release --out dist --find-interpreter
           sccache: 'false'
       - name: Run Rust tests
-        run: cargo test --all --release --verbose
+        run: cargo test --workspace --release --verbose
       - name: Upload wheels
         uses: actions/upload-artifact@v4
         with:
@@ -246,7 +242,7 @@ jobs:
           args: --release --out dist --find-interpreter
           sccache: 'false'
       - name: Run Rust tests
-        run: cargo test --all --release --verbose
+        run: cargo test --workspace --release --verbose
       - name: Upload wheels
         uses: actions/upload-artifact@v4
         with:

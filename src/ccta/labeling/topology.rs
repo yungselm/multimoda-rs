@@ -1,7 +1,5 @@
 use std::collections::{HashMap, HashSet};
 
-type Coords3 = (f64, f64, f64);
-
 /// Exact-match key for a mesh-vertex coordinate. Vertex-derived point lists passed
 /// around this pipeline (e.g. `rca_points`, `lca_points`) are always bit-identical
 /// copies of the originating `vertices` entries (no arithmetic in between), so an
@@ -76,35 +74,6 @@ pub fn largest_component(
         .unwrap_or_default();
     largest.dedup();
     largest
-}
-
-/// The largest mesh-connected component of `points` (vertex coordinates, matched exactly).
-/// `points` with fewer than 2 entries, or matching no vertex, come back unchanged.
-pub fn keep_largest_connected_component(
-    vertices: &[Coords3],
-    faces: &[[usize; 3]],
-    points: Vec<Coords3>,
-) -> Vec<Coords3> {
-    if points.len() < 2 {
-        return points;
-    }
-    let coord_to_idx: HashMap<(u64, u64, u64), usize> = vertices
-        .iter()
-        .enumerate()
-        .map(|(i, v)| (bits_key(v), i))
-        .collect();
-    let point_indices: HashSet<usize> = points
-        .iter()
-        .filter_map(|p| coord_to_idx.get(&bits_key(p)).copied())
-        .collect();
-    if point_indices.is_empty() {
-        return points;
-    }
-    connected_components(&build_adjacency_map(faces), &point_indices)
-        .into_iter()
-        .max_by_key(|c| c.len())
-        .map(|largest| largest.into_iter().map(|i| vertices[i]).collect())
-        .unwrap_or(points)
 }
 
 #[cfg(test)]

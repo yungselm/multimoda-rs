@@ -698,6 +698,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "multimodars-capi"
+version = "0.14.0"
+dependencies = [
+ "multimodars",
+ "nalgebra",
+]
+
+[[package]]
 name = "multimodars-py"
 version = "0.14.0"
 dependencies = [

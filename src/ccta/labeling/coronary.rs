@@ -1,4 +1,5 @@
 use super::topology::{bits_key, build_adjacency_map, connected_components};
+use crate::report::Report;
 use crate::types::native::{Centerline, Spacing};
 use nalgebra::{Point3, Vector3};
 use rayon::prelude::*;
@@ -76,6 +77,7 @@ pub fn remove_occluded_points_ray_triangle(
     points: &[(f64, f64, f64)],
     faces: &[Triangle],
     step_size_mm: f64,
+    report: &mut dyn Report,
 ) -> Vec<(f64, f64, f64)> {
     if points.is_empty() || faces.is_empty() {
         return points.to_vec();
@@ -142,7 +144,10 @@ pub fn remove_occluded_points_ray_triangle(
         })
         .collect();
 
-    println!("Total faces to exclude: {}", faces_to_exclude.len());
+    report.info(&format!(
+        "Total faces to exclude: {}",
+        faces_to_exclude.len()
+    ));
 
     const DISTANCE_THRESHOLD: f64 = 0.5; // This only works for mm, just needs to be sufficiently small
 
@@ -189,13 +194,13 @@ pub fn remove_occluded_points_ray_triangle(
         .map(|(_, point)| *point)
         .collect();
 
-    println!(
+    report.info(&format!(
         "Excluded {} faces, removed {} points (filtered from {} to {} points)",
         faces_to_exclude.len(),
         points_to_remove.len(),
         points.len(),
         filtered_points.len()
-    );
+    ));
 
     filtered_points
 }
@@ -213,6 +218,7 @@ pub fn split_occluded_points(
     range_mm: f64,
     step_size_mm: f64,
     tol: f64,
+    report: &mut dyn Report,
 ) -> (Vec<Coords3>, Vec<Coords3>) {
     let triangles = find_faces_near_points(vertices, faces, points, tol);
     let kept = remove_occluded_points_ray_triangle(
@@ -222,6 +228,7 @@ pub fn split_occluded_points(
         points,
         &triangles,
         step_size_mm,
+        report,
     );
     let kept_keys: HashSet<(u64, u64, u64)> = kept.iter().map(bits_key).collect();
     let removed = points
@@ -645,6 +652,7 @@ fn restore_removed_by_propagation(
 #[cfg(test)]
 mod test_find_cl_bounded_points {
     use super::*;
+    use crate::report::Collected;
     use crate::types::native::ContourPoint;
 
     #[test]
@@ -741,12 +749,6 @@ mod test_find_cl_bounded_points {
 
         let result = ray_triangle_intersection(&ray_origin, &ray_direction, &triangle);
 
-        println!("=== Single Ray-Triangle Test ===");
-        println!("Ray origin: {ray_origin:?}");
-        println!("Ray direction: {ray_direction:?}");
-        println!("Triangle: {triangle:?}");
-        println!("Intersection result: {result:?}");
-
         assert!(result.is_some(), "Ray should intersect triangle");
         assert!(
             (result.unwrap() - 1.0).abs() < 1e-6,
@@ -814,11 +816,27 @@ mod test_find_cl_bounded_points {
         let aorta = line_centerline(&[(0.0, 0.0, 0.0), (0.0, 0.0, -1.0)]);
         let coronary = line_centerline(&[(4.0, 0.0, 0.0), (5.0, 0.0, 0.0)]);
 
+        let mut report = Collected::default();
         let (kept, removed) = split_occluded_points(
-            &vertices, &faces, &vertices, &coronary, &aorta, 10.0, 1.0, 1e-6,
+            &vertices,
+            &faces,
+            &vertices,
+            &coronary,
+            &aorta,
+            10.0,
+            1.0,
+            1e-6,
+            &mut report,
         );
         assert_eq!(removed, vertices[..3]);
         assert_eq!(kept, vertices[3..]);
+        assert_eq!(
+            report.infos,
+            [
+                "Total faces to exclude: 1",
+                "Excluded 1 faces, removed 3 points (filtered from 9 to 6 points)"
+            ]
+        );
     }
 
     #[test]

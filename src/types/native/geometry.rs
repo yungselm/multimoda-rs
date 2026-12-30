@@ -1,4 +1,4 @@
-use super::contour::{Contour, ContourType};
+use super::contour::{downsample_contour_points, Contour, ContourType};
 use super::contour_point::ContourPoint;
 use super::frame::Frame;
 use super::record::Record;
@@ -54,6 +54,37 @@ impl Spacing for Geometry {
 }
 
 impl Geometry {
+    /// A copy with at most `n_points` points per contour: the lumen and every extra contour
+    /// but the catheter are thinned out evenly (see [`downsample_contour_points`]). A contour
+    /// with no more points than that, structures and reference points stay as they are.
+    pub fn downsample(&self, n_points: usize) -> Geometry {
+        let thinned = |contour: &Contour| Contour {
+            points: downsample_contour_points(&contour.points, n_points),
+            ..contour.clone()
+        };
+        let frames = self
+            .frames
+            .iter()
+            .map(|frame| Frame {
+                lumen: thinned(&frame.lumen),
+                extras: frame
+                    .extras
+                    .iter()
+                    .map(|(kind, contour)| match kind {
+                        ContourType::Catheter => (*kind, contour.clone()),
+                        _ => (*kind, thinned(contour)),
+                    })
+                    .collect(),
+                ..frame.clone()
+            })
+            .collect();
+        Geometry {
+            frames,
+            label: self.label.clone(),
+            master_reference: self.master_reference,
+        }
+    }
+
     pub fn new() -> anyhow::Result<Self> {
         todo!()
     }
@@ -511,6 +542,44 @@ mod geometry_tests {
     use super::*;
     use crate::intravascular::utils::test_utils::dummy_geometry;
     use approx::assert_relative_eq;
+
+    #[test]
+    fn test_downsample_thins_lumen_and_extras_but_not_the_catheter() {
+        let mut geometry = dummy_geometry();
+        for frame in &mut geometry.frames {
+            for kind in [ContourType::Wall, ContourType::Catheter] {
+                let mut extra = frame.lumen.clone();
+                extra.kind = kind;
+                frame.extras.insert(kind, extra);
+            }
+        }
+        let points = geometry.frames[0].lumen.points.clone();
+        assert_eq!(points.len(), 6);
+
+        let thinned = geometry.downsample(3);
+        assert_eq!(thinned.frames.len(), geometry.frames.len());
+        assert_eq!(thinned.label, geometry.label);
+        for (frame, before) in thinned.frames.iter().zip(&geometry.frames) {
+            // every second point, the first one kept
+            let expected = [
+                before.lumen.points[0],
+                before.lumen.points[2],
+                before.lumen.points[4],
+            ];
+            assert_eq!(frame.lumen.points, expected);
+            assert_eq!(frame.extras[&ContourType::Wall].points, expected);
+            assert_eq!(
+                frame.extras[&ContourType::Catheter],
+                before.extras[&ContourType::Catheter]
+            );
+            assert_eq!(frame.reference_point, before.reference_point);
+            assert_eq!(frame.id, before.id);
+            assert_eq!(frame.lumen.centroid, before.lumen.centroid);
+        }
+        // nothing to thin: the same geometry
+        assert_eq!(geometry.downsample(6).frames, geometry.frames);
+        assert_eq!(geometry.downsample(100).frames, geometry.frames);
+    }
 
     /// A square contour around `c` in the plane spanned by `u` and `v`.
     fn square(c: (f64, f64, f64), u: (f64, f64, f64), v: (f64, f64, f64)) -> Contour {

@@ -1,9 +1,8 @@
 use crate::types::{PyCenterline, PyContourType, PyGeometry, PyGeometryPair, PyInputData};
 use multimodars::intravascular::entry::*;
-use multimodars::intravascular::io::{input::InputData, output::write_obj_mesh_without_uv};
+use multimodars::intravascular::io::input::InputData;
 use multimodars::intravascular::processing::align_within::AlignLog;
 use pyo3::prelude::*;
-use std::path::Path;
 
 type AlignLogTuple = (u32, u32, f64, f64, f64, f64, f64);
 type AlignLogs4 = (
@@ -1530,61 +1529,19 @@ pub fn to_obj(
         pyo3::exceptions::PyRuntimeError::new_err(format!("Failed to convert geometry: {e}"))
     })?;
 
-    // Ensure output directory exists
-    std::fs::create_dir_all(output_path).map_err(|e| {
-        pyo3::exceptions::PyRuntimeError::new_err(format!(
-            "Could not create output directory '{output_path}': {e}"
-        ))
-    })?;
-
-    // Write each requested contour type
-    for contour_type in PyContourType::given_or_default(contour_types) {
-        let contours = extract_contours_by_type(&geometry_rs, contour_type.into());
-
-        if contours.is_empty() {
-            eprintln!("Warning: No contours found for type {contour_type:?}, skipping");
-            continue;
-        }
-
-        let type_name = get_contour_type_name(contour_type.into());
-        let filename = if filename_prefix.is_empty() {
-            format!("{type_name}.obj")
-        } else {
-            format!("{filename_prefix}_{type_name}.obj")
-        };
-        let material_name = if filename_prefix.is_empty() {
-            format!("{type_name}.mtl")
-        } else {
-            format!("{filename_prefix}_{type_name}.mtl")
-        };
-
-        let obj_path = Path::new(output_path).join(&filename);
-        let mtl_path = Path::new(output_path).join(&material_name);
-
-        // Create appropriate MTL file based on contour type
-        create_mtl_for_contour_type(contour_type.into(), &mtl_path, &filename).map_err(|e| {
-            pyo3::exceptions::PyRuntimeError::new_err(format!(
-                "Failed to create mtl for geometry: {e}"
-            ))
-        })?;
-
-        // Write OBJ without UV coordinates
-        write_obj_mesh_without_uv(
-            &contours,
-            obj_path.to_str().unwrap(),
-            &material_name,
-            watertight,
-        )
-        .map_err(|e| {
-            pyo3::exceptions::PyRuntimeError::new_err(format!(
-                "Failed to write {type_name} OBJ: {e}"
-            ))
-        })?;
-
-        println!("Successfully wrote {} to {}", type_name, obj_path.display());
-    }
-
-    Ok(())
+    let contour_types: Vec<multimodars::types::native::ContourType> =
+        PyContourType::given_or_default(contour_types)
+            .into_iter()
+            .map(Into::into)
+            .collect();
+    multimodars::intravascular::to_object::to_obj(
+        &geometry_rs,
+        output_path,
+        watertight,
+        &contour_types,
+        filename_prefix,
+    )
+    .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
 }
 
 /// Read an ASCII-format VTP centerline file and return a ``PyCenterline``.

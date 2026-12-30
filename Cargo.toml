@@ -1,5 +1,7 @@
 [workspace]
-members = [".", "crates/multimodars-py"]
+members = [".", "crates/multimodars-py", "crates/multimodars-capi"]
+# Without the C interface: the source distribution of the Python package leaves that crate out,
+# and a default member that is no member would be an error there. `--workspace` includes it.
 default-members = [".", "crates/multimodars-py"]
 resolver = "2"
 

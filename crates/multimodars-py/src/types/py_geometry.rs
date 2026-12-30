@@ -1,7 +1,6 @@
 use super::py_contour::{PyContour, PyContourType};
-use super::py_contour_point::PyContourPoint;
 use super::py_frame::PyFrame;
-use multimodars::types::native::{self as native, ContourPoint, ContourType, Geometry};
+use multimodars::types::native::{ContourType, Geometry};
 use pyo3::prelude::*;
 
 type GeomSummary = (f64, f64, f64);
@@ -436,45 +435,9 @@ impl PyGeometry {
     /// >>> new_geom = geometry.downsample(100)
     #[pyo3(signature = (n_points))]
     pub fn downsample(&self, n_points: usize) -> PyResult<PyGeometry> {
-        let downsample_contour = |contour: &PyContour| -> PyContour {
-            let rust_points: Vec<ContourPoint> =
-                contour.points.iter().map(ContourPoint::from).collect();
-            let downsampled = native::downsample_contour_points(&rust_points, n_points);
-            PyContour {
-                points: downsampled.iter().map(PyContourPoint::from).collect(),
-                ..contour.clone()
-            }
-        };
-
-        let new_frames = self
-            .frames
-            .iter()
-            .map(|frame| {
-                let new_lumen = downsample_contour(&frame.lumen);
-                let new_extras = frame
-                    .extras
-                    .iter()
-                    .map(|(key, contour)| {
-                        if key == "Catheter" {
-                            (key.clone(), contour.clone())
-                        } else {
-                            (key.clone(), downsample_contour(contour))
-                        }
-                    })
-                    .collect();
-                PyFrame {
-                    lumen: new_lumen,
-                    extras: new_extras,
-                    ..frame.clone()
-                }
-            })
-            .collect();
-
-        Ok(PyGeometry {
-            frames: new_frames,
-            label: self.label.clone(),
-            master_reference: self.master_reference,
-        })
+        Ok(PyGeometry::from(
+            self.to_rust_geometry()?.downsample(n_points),
+        ))
     }
 }
 

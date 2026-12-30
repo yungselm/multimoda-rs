@@ -1111,46 +1111,6 @@ def prepare_centerline(
 # CCTA mesh labelling and scaling functions
 # ---------------------------------------------------------------------------
 
-def remove_occluded_points(
-    vertices: list[tuple[float, float, float]],
-    faces: list[list[int]],
-    points: list[tuple[float, float, float]],
-    centerline_coronary: PyCenterline,
-    centerline_aorta: PyCenterline,
-    range_mm: float,
-    step_size_mm: float = ...,
-    tol: float = ...,
-) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]: ...
-def adjust_radius_centerline_morphing(
-    centerline: PyCenterline,
-    points: list[tuple[float, float, float]],
-    radius_adjustment_mm: float,
-) -> list[tuple[float, float, float]]: ...
-def find_points_by_cl_region(
-    centerline: PyCenterline,
-    branch_id: int,
-    frames: list[PyFrame],
-    branch_points: dict[int, list[tuple[float, float, float]]],
-) -> tuple[
-    list[tuple[float, float, float]],
-    list[tuple[float, float, float]],
-    list[tuple[float, float, float]],
-    list[tuple[float, float, float]],
-]:
-    """Split a vessel's labelled vertices along the pullback path of *branch_id*.
-
-    Returns ``(proximal, distal, anomalous, off_path)``: the path vertices
-    before, after and inside the segment the frames cover, and every vertex
-    off the path (other branches, parent vessels beyond the junction).
-    """
-    ...
-
-def clean_outlier_points(
-    points_to_cleanup: list[tuple[float, float, float]],
-    reference_points: list[tuple[float, float, float]],
-    neighborhood_radius: float,
-    min_neigbor_ratio: float,
-) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]: ...
 def find_proximal_distal_scaling(
     anomalous_points: list[tuple[float, float, float]],
     n_proximal: int,
@@ -1159,11 +1119,6 @@ def find_proximal_distal_scaling(
     proximal_reference: list[tuple[float, float, float]],
     distal_reference: list[tuple[float, float, float]],
 ) -> tuple[float, float]: ...
-def find_aortic_scaling(
-    intramural_points: list[tuple[float, float, float]],
-    reference_points: list[tuple[float, float, float]],
-    centerline: PyCenterline,
-) -> float: ...
 def scale_region_centerline_morphing(
     mesh: trimesh.Trimesh,
     region_points: Collection,
@@ -1226,7 +1181,6 @@ def label_branches_pair(
     results: dict,
     bounding_sphere_radius_mm: float = ...,
 ) -> dict: ...
-def vessel_of_centerline(results: dict, centerline: PyCenterline) -> str: ...
 def label_anomalous_region(
     centerline: PyCenterline,
     frames: list[PyFrame],
@@ -1238,36 +1192,9 @@ def find_centerline_bounded_points(
     points: list[tuple[float, float, float]],
     radius: float,
 ) -> list[tuple[float, float, float]]: ...
-def find_aortic_points(
-    vertices: list[tuple[float, float, float]],
-    points_a: list[tuple[float, float, float]],
-    points_b: list[tuple[float, float, float]],
-) -> list[tuple[float, float, float]]: ...
-def final_reclassification(
-    vertices: list[tuple[float, float, float]],
-    faces: list[list[int]],
-    rca_points: list[tuple[float, float, float]],
-    lca_points: list[tuple[float, float, float]],
-    rca_removed_points: list[tuple[float, float, float]],
-    lca_removed_points: list[tuple[float, float, float]],
-) -> tuple[
-    list[tuple[float, float, float]],
-    list[tuple[float, float, float]],
-    list[tuple[float, float, float]],
-    list[tuple[float, float, float]],
-    list[tuple[float, float, float]],
-]: ...
 def build_adjacency_map(
     faces: list[list[int]],
 ) -> dict[int, set[int]]: ...
-def keep_largest_connected_component(
-    vertices: list[tuple[float, float, float]],
-    faces: list[list[int]],
-    points: list[tuple[float, float, float]],
-) -> list[tuple[float, float, float]]: ...
-def fix_mesh_winding(
-    faces: list[list[int]],
-) -> list[list[int]]: ...
 def fill_holes_fan(
     vertices: list[tuple[float, float, float]],
     faces: list[list[int]],

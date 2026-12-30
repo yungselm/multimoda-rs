@@ -2,6 +2,7 @@ use super::texture::{
     compute_displacements, compute_uv_coordinates, create_black_texture,
     create_displacement_texture, create_transparent_texture,
 };
+use crate::intravascular::io::output::MATERIAL_NAME;
 use crate::intravascular::processing::process_utils::{
     extract_contours_by_type, get_contour_type_name,
 };
@@ -11,6 +12,24 @@ use ::std::fs::File;
 use ::std::io::Write;
 use std::collections::HashMap;
 use std::path::Path;
+
+/// Writes the material file of an OBJ mesh that has no texture: white for lumen and EEM,
+/// black for the catheter, half transparent grey for the wall. The material is named
+/// [`MATERIAL_NAME`], as the OBJ files written by
+/// [`crate::intravascular::io::output::write_obj_mesh`] expect.
+pub fn create_mtl_for_contour_type(
+    contour_type: ContourType,
+    mtl_path: &Path,
+) -> anyhow::Result<()> {
+    let colour = match contour_type {
+        ContourType::Lumen | ContourType::Eem => "Ka 1.0 1.0 1.0\nKd 1.0 1.0 1.0\nKs 0.0 0.0 0.0",
+        ContourType::Catheter => "Ka 0.0 0.0 0.0\nKd 0.0 0.0 0.0\nKs 0.0 0.0 0.0",
+        ContourType::Wall => "Ka 0.5 0.5 0.5\nKd 0.5 0.5 0.5\nKs 0.0 0.0 0.0\nd 0.7",
+    };
+    let mut mtl_file = File::create(mtl_path)?;
+    writeln!(mtl_file, "newmtl {MATERIAL_NAME}\n{colour}")?;
+    Ok(())
+}
 
 /// Creates UV-maps and textures for different contour types based on their requirements:
 /// - Lumen and EEM: displacement texture
@@ -126,7 +145,7 @@ fn write_displacement_texture(
         if let Ok(mut mtl_file) = File::create(&mtl_path) {
             writeln!(
                 mtl_file,
-                "newmtl displacement_material\nKa 1 1 1\nKd 1 1 1\nmap_Kd {tex_filename}"
+                "newmtl {MATERIAL_NAME}\nKa 1 1 1\nKd 1 1 1\nmap_Kd {tex_filename}"
             )
             .unwrap_or_else(|e| eprintln!("Failed to write MTL file: {e}"));
         }
@@ -183,7 +202,7 @@ fn write_black_texture(
         if let Ok(mut mtl_file) = File::create(&mtl_path) {
             writeln!(
                 mtl_file,
-                "newmtl black_material\nKa 0 0 0\nKd 0 0 0\nmap_Kd {tex_filename}"
+                "newmtl {MATERIAL_NAME}\nKa 0 0 0\nKd 0 0 0\nmap_Kd {tex_filename}"
             )
             .unwrap_or_else(|e| eprintln!("Failed to write MTL file: {e}"));
         }
@@ -241,7 +260,7 @@ fn write_transparent_texture(
         if let Ok(mut mtl_file) = File::create(&mtl_path) {
             writeln!(
                 mtl_file,
-                "newmtl transparent_material\nKa 0 0 0\nKd 0 0 0\nmap_Kd {tex_filename}"
+                "newmtl {MATERIAL_NAME}\nKa 0 0 0\nKd 0 0 0\nmap_Kd {tex_filename}"
             )
             .unwrap_or_else(|e| eprintln!("Failed to write MTL file: {e}"));
         }

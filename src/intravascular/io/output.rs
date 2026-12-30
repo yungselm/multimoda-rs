@@ -9,6 +9,10 @@ use crate::types::native::contour::{Contour, ContourType};
 use crate::types::native::geometry::Geometry;
 use rayon::prelude::*;
 
+/// Name of the material every OBJ file uses (`usemtl`) and every material file written
+/// with one defines (`newmtl`).
+pub const MATERIAL_NAME: &str = "displacement_material";
+
 /// Writes the contours as one OBJ mesh to `filename`.
 ///
 /// `mtl_filename` is the name of the material file as it lies next to the OBJ file, without
@@ -65,7 +69,7 @@ pub fn write_obj_mesh(
 
     // Write material reference
     writeln!(writer, "mtllib {mtl_filename}")?;
-    writeln!(writer, "usemtl displacement_material")?;
+    writeln!(writer, "usemtl {MATERIAL_NAME}")?;
 
     // Write UV coordinates for original vertices
     for (u, v) in uv_coords {

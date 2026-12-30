@@ -327,25 +327,11 @@ impl PyCenterline {
                 .map_err(pyo3::exceptions::PyValueError::new_err)?;
             return Ok(PyCenterline::from(&path));
         }
-        let points: Vec<PyCenterlinePoint> = self
-            .points
-            .iter()
-            .filter(|p| p.branch_id == branch_id)
-            .cloned()
-            .map(|mut p| {
-                p.branch_id = 0;
-                p
-            })
-            .collect();
-        if points.is_empty() {
-            return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                "branch_id {branch_id} not found in centerline"
-            )));
-        }
-        Ok(PyCenterline {
-            points,
-            branch_start_indices: vec![0],
-        })
+        let branch = self
+            .to_rust_centerline()
+            .get_branch(branch_id)
+            .map_err(pyo3::exceptions::PyValueError::new_err)?;
+        Ok(PyCenterline::from(&branch))
     }
 
     /// Remove the run-alongside-main-branch prefix duplicated by every side branch.

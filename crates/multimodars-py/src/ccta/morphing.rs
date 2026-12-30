@@ -1,61 +1,17 @@
-//! Bindings for morphing a mesh: changing its shape by scaling regions along a centerline,
-//! fixing face winding and closing holes.
+//! Bindings for morphing a mesh: finding the scaling of a region along a centerline and
+//! closing holes.
 use crate::types::PyCenterline;
 use multimodars::ccta::discretizing::SurfaceMesh;
-use multimodars::ccta::morphing::{fill_holes, scaling, winding};
+use multimodars::ccta::morphing::{fill_holes, scaling};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
 type Point3D = (f64, f64, f64);
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_function(wrap_pyfunction!(adjust_radius_centerline_morphing, m)?)?;
     m.add_function(wrap_pyfunction!(find_proximal_distal_scaling, m)?)?;
-    m.add_function(wrap_pyfunction!(find_aortic_scaling, m)?)?;
-    m.add_function(wrap_pyfunction!(fix_mesh_winding, m)?)?;
     m.add_function(wrap_pyfunction!(fill_holes_fan, m)?)?;
     Ok(())
-}
-
-/// Adjust the vessel radius by morphing points outward or inward along the centerline.
-///
-/// Parameters
-/// ----------
-/// centerline : PyCenterline
-///     Centerline of the vessel.
-/// points : list of tuple of float
-///     Input ``(x, y, z)`` point coordinates.
-/// radius_adjustment_mm : float
-///     Amount to adjust the radius in mm (diameter changes by twice this).  Positive values expand the
-///     vessel; negative values contract it.
-///
-/// Returns
-/// -------
-/// adjusted_points : list of tuple of float
-///     Morphed ``(x, y, z)`` point coordinates.
-///
-/// Notes
-/// -----
-/// Each point moves along the direction from its nearest centerline point.  A negative
-/// adjustment never brings a point closer to that centerline point than 10 % of its distance
-/// to it: going further would carry it through the centerline to the opposite side, and no
-/// adjustment back could undo that.  Points stopped there move less than
-/// ``abs(radius_adjustment_mm)`` and do not return exactly when scaled back; all others do.
-#[pyfunction]
-pub fn adjust_radius_centerline_morphing(
-    centerline: PyCenterline,
-    points: Vec<Point3D>,
-    radius_adjustment_mm: f64,
-) -> PyResult<Vec<Point3D>> {
-    let rust_centerline = centerline.to_rust_centerline();
-
-    let result_points = scaling::centerline_based_diameter_morphing(
-        &rust_centerline,
-        &points,
-        radius_adjustment_mm,
-    );
-
-    Ok(result_points)
 }
 
 /// Find the optimal diameter scaling for the proximal and distal regions.
@@ -119,78 +75,6 @@ pub fn find_proximal_distal_scaling(
         prox_dist.ok_or_else(|| nothing_to_compare("proximal"))?,
         distal_dist.ok_or_else(|| nothing_to_compare("distal"))?,
     ))
-}
-
-/// Find the optimal aortic diameter scaling using the intramural region.
-///
-/// Parameters
-/// ----------
-/// intramural_points : list of tuple of float
-///     ``(x, y, z)`` coordinates of the intramural vessel region.
-/// reference_points : list of tuple of float
-///     Reference ``(x, y, z)`` points from the CCTA mesh.
-/// centerline : PyCenterline
-///     Centerline of the aorta.
-///
-/// Returns
-/// -------
-/// scaling : float
-///     Optimal scaling distance for the aortic region.
-///
-/// Raises
-/// ------
-/// ValueError
-///     If there is nothing to compare: no intramural points, no reference
-///     points or an empty centerline.
-///
-/// Examples
-/// --------
-/// >>> import multimodars as mm
-#[pyfunction]
-pub fn find_aortic_scaling(
-    intramural_points: Vec<Point3D>,
-    reference_points: Vec<Point3D>,
-    centerline: PyCenterline,
-) -> PyResult<f64> {
-    let rust_centerline = centerline.to_rust_centerline();
-    scaling::centerline_based_aortic_diameter_optimization(
-        &intramural_points,
-        &reference_points,
-        &rust_centerline,
-    )
-    .ok_or_else(|| {
-        PyValueError::new_err(
-            "Nothing to compare for the aortic scaling: no intramural points, no reference \
-             points or an empty centerline",
-        )
-    })
-}
-
-/// Fix face winding so that every pair of adjacent faces traverses their
-/// shared edge in opposite directions (consistent orientation).
-///
-/// Faithful port of `trimesh.repair.fix_winding` — a BFS over the
-/// face-adjacency graph, once per connected component, propagating a
-/// consistent orientation outward from an arbitrary root face per component.
-/// trimesh's own implementation does this as a Python/NetworkX loop over
-/// every face-adjacency edge with several small numpy allocations per
-/// iteration; this Rust version does the same traversal without that
-/// per-edge interpreter overhead.
-///
-/// Parameters
-/// ----------
-/// faces : list of list of int
-///     Mesh face vertex-index triples, e.g. ``mesh.faces.tolist()``.
-///
-/// Returns
-/// -------
-/// faces : list of list of int
-///     The same faces, each either left as-is or with its vertex order
-///     reversed so that winding is consistent within each connected
-///     component of the mesh.
-#[pyfunction]
-pub fn fix_mesh_winding(faces: Vec<[usize; 3]>) -> Vec<[usize; 3]> {
-    winding::fix_mesh_winding(faces)
 }
 
 /// Close every open boundary loop with a fan of triangles around its centroid.

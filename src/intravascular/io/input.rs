@@ -115,6 +115,9 @@ impl InputData {
             match name.as_str() {
                 "" | "lumen" => {}
 
+                // The catheter has no file: it is built around the image centre.
+                "catheter" => {}
+
                 "eem" | "e_e_m" => {
                     eem = read_optional_contour_file(path, "eem", phase, "eem")?;
                 }

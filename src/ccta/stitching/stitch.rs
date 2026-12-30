@@ -18,7 +18,7 @@ use super::side_branches::{
     reconnect_side_branches_report, side_branch_targets, BranchKey, ReconnectSettings,
 };
 use crate::ccta::discretizing::{coord_key, SurfaceMesh};
-use crate::ccta::labeled_mesh::{region, LabeledMesh, Vessel};
+use crate::ccta::labeled_mesh::{region, LabeledMesh, VertexLookup, Vessel};
 use crate::converters::contour_surface;
 use crate::report::Report;
 use crate::types::native::{
@@ -774,6 +774,47 @@ pub fn stitch_cut_targets(
         },
         side_branches: side_branch_targets(labeled, tree),
     })
+}
+
+/// The labels of the mesh that was stitched, on the stitched mesh: what the Python
+/// dictionary says after a stitch, by vertex.
+///
+/// `labeled` is the mesh [`stitch_ccta_to_intravascular`] was given and `stitched` what it
+/// made of it. A vertex that is still at its place keeps its regions and its branch; those
+/// that cutting the ends removed are gone, and those that reconnecting the side branches
+/// removed or moved (`stitched.dropped`) lose their labels. The intravascular lumen points
+/// become the pullback region ([`region::ANOMALOUS`]) and join the region of `vessel`, the
+/// coronary the pullback lies in. The stitched mesh has no rims.
+pub fn stitched_labels(labeled: &LabeledMesh, stitched: &Stitched, vessel: Vessel) -> LabeledMesh {
+    let source = stitched.cut.as_ref().unwrap_or(labeled);
+    let lookup = VertexLookup::new(&stitched.mesh);
+    let dropped: HashSet<[u64; 3]> = stitched
+        .dropped
+        .iter()
+        .map(|p| coord_key(p.x, p.y, p.z))
+        .collect();
+    let new_index: Vec<Option<usize>> = source
+        .mesh
+        .vertices
+        .iter()
+        .map(|v| {
+            if dropped.contains(&coord_key(v.x, v.y, v.z)) {
+                None
+            } else {
+                lookup.vertex((v.x, v.y, v.z))
+            }
+        })
+        .collect();
+    let mut on_stitched = source.carried_to(stitched.mesh.clone(), &new_index);
+    on_stitched.rims.clear();
+
+    let lumen: Vec<(f64, f64, f64)> = stitched.iv_points.iter().map(|p| (p.x, p.y, p.z)).collect();
+    let lumen = lookup.vertices_on_mesh(&lumen);
+    let mut of_vessel = on_stitched.region(vessel.points_region()).to_vec();
+    of_vessel.extend(&lumen);
+    on_stitched.set_region(vessel.points_region(), of_vessel);
+    on_stitched.set_region(region::ANOMALOUS, lumen);
+    on_stitched
 }
 
 // ---------------------------------------------------------------------------
@@ -1554,6 +1595,97 @@ mod tests {
         }
         assert_eq!(out.mesh.vertices.len(), 6 * n + 4 * n);
         assert_eq!(out.mesh.faces.len(), 8 * n + 4 * n + 6 * n);
+    }
+
+    #[test]
+    fn labels_follow_their_vertices_onto_the_stitched_mesh() {
+        let n = 24;
+        let geometry = vessel(n, 1.0, &[0.0, -1.0, -2.0, -3.0]);
+        let mut labeled = opening(n);
+        // The upper annulus is the aorta, the lower one the distal part of the LCA.
+        labeled.set_region(region::AORTA, (0..3 * n).collect());
+        labeled.set_region(Vessel::Lca.points_region(), (3 * n..6 * n).collect());
+        labeled.set_region(region::DISTAL, (3 * n..6 * n).collect());
+        labeled
+            .branches
+            .insert(Vessel::Lca, BTreeMap::from([(0, (3 * n..6 * n).collect())]));
+        let settings = StitchSettings::default();
+        let out = stitch_ccta_to_intravascular(
+            &geometry,
+            &labeled,
+            None,
+            &settings,
+            &mut Collected::default(),
+        )
+        .unwrap();
+
+        let on = stitched_labels(&labeled, &out, Vessel::Lca);
+        assert_eq!(on.mesh, out.mesh);
+        assert!(on.rims.is_empty());
+        let heights = |vertices: &[usize]| -> Vec<f64> {
+            vertices.iter().map(|&v| on.mesh.vertices[v].z).collect()
+        };
+        // The rims were conditioned, so their vertices moved: the two outer rings of each
+        // annulus are where they were and keep their labels.
+        let aorta = on.region(region::AORTA);
+        assert!(aorta.len() >= 2 * n && aorta.len() <= 3 * n);
+        assert!(heights(aorta).iter().all(|z| z.abs() < 1e-9));
+        let distal = on.region(region::DISTAL);
+        assert!(distal.len() >= 2 * n && distal.len() <= 3 * n);
+        assert!(heights(distal).iter().all(|z| (z + 3.0).abs() < 1e-9));
+        assert_eq!(on.branches[&Vessel::Lca][&0], distal);
+
+        // The lumen is the pullback region and part of its vessel, which keeps what it had.
+        let lumen = on.region(region::ANOMALOUS);
+        assert_eq!(lumen.len(), 4 * n);
+        let radii: Vec<f64> = lumen
+            .iter()
+            .map(|&v| on.mesh.vertices[v].xy().norm())
+            .collect();
+        assert!(radii.iter().all(|r| (r - 1.0).abs() < 1e-9));
+        let of_vessel = on.region(Vessel::Lca.points_region());
+        assert_eq!(of_vessel.len(), lumen.len() + distal.len());
+        assert!(lumen.iter().chain(distal).all(|v| of_vessel.contains(v)));
+        assert!(on.region(Vessel::Rca.points_region()).is_empty());
+    }
+
+    #[test]
+    fn labels_of_what_the_clean_cut_removed_are_gone() {
+        let n = 24;
+        let (labeled, tree) = cut_vessel(n);
+        let geometry = vessel(n, 0.8, &[3.0, 4.0, 5.0, 6.0, 7.0]);
+        let centerlines = BTreeMap::new();
+        let with = StitchTree {
+            tree: &tree,
+            centerlines: &centerlines,
+        };
+        let out = stitch_ccta_to_intravascular(
+            &geometry,
+            &labeled,
+            Some(&with),
+            &StitchSettings::default(),
+            &mut Collected::default(),
+        )
+        .unwrap();
+
+        let on = stitched_labels(&labeled, &out, Vessel::Rca);
+        // Every vertex of the cut mesh is in the stitched one and still of branch 0.
+        let cut = out.cut.as_ref().expect("the ends were cut");
+        let branch = &on.branches[&Vessel::Rca][&0];
+        assert_eq!(branch.len(), cut.mesh.vertices.len());
+        // The ends are cut at contours 5 and 14, which lie at z = 2.75 and z = 7.25.
+        assert_eq!(
+            out.clean_ends,
+            BTreeMap::from([(End::Proximal, 5), (End::Distal, 14)])
+        );
+        assert!(branch.iter().all(|&v| {
+            let z = on.mesh.vertices[v].z;
+            z <= 2.75 + 1e-9 || z >= 7.25 - 1e-9
+        }));
+        let lumen = on.region(region::ANOMALOUS);
+        assert_eq!(lumen.len(), out.iv_points.len());
+        assert!(lumen.iter().all(|v| !branch.contains(v)));
+        assert_eq!(on.region(Vessel::Rca.points_region()), lumen);
     }
 
     #[test]

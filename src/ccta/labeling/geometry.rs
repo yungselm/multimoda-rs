@@ -142,6 +142,7 @@ pub fn label_geometry(
             coronary.takeoff_range_mm,
             settings.step_size_mm,
             settings.tolerance,
+            report,
         );
         report.info(&format!(
             "{}: relabeled {} points in intramural course",

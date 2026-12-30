@@ -1,7 +1,5 @@
 use anyhow::{anyhow, Context, Result};
 use crossbeam::thread;
-use std::fs::File;
-use std::io::Write;
 use std::path::Path;
 
 use crate::intravascular::io::input::InputData;
@@ -804,7 +802,7 @@ pub fn single_processing_rs(
             let mtl_path = Path::new(output_path).join(&mtl_filename);
 
             // Create appropriate MTL file based on contour type
-            create_mtl_for_contour_type(*contour_type, &mtl_path, &obj_filename)?;
+            create_mtl_for_contour_type(*contour_type, &mtl_path)?;
 
             // Write OBJ without UV coordinates
             output::write_obj_mesh_without_uv(
@@ -829,40 +827,8 @@ pub use crate::intravascular::processing::process_utils::{
     extract_contours_by_type, get_contour_type_name,
 };
 
-/// Helper function to create appropriate MTL file for each contour type
-pub fn create_mtl_for_contour_type(
-    contour_type: ContourType,
-    mtl_path: &Path,
-    _obj_filename: &str,
-) -> anyhow::Result<()> {
-    let mut mtl_file = File::create(mtl_path)?;
-
-    match contour_type {
-        ContourType::Lumen | ContourType::Eem => {
-            // For lumen and EEM: white material (displacement-like)
-            writeln!(
-                mtl_file,
-                "newmtl material\nKa 1.0 1.0 1.0\nKd 1.0 1.0 1.0\nKs 0.0 0.0 0.0"
-            )?;
-        }
-        ContourType::Catheter => {
-            // For catheter: black material
-            writeln!(
-                mtl_file,
-                "newmtl material\nKa 0.0 0.0 0.0\nKd 0.0 0.0 0.0\nKs 0.0 0.0 0.0"
-            )?;
-        }
-        ContourType::Wall => {
-            // For wall: semi-transparent material
-            writeln!(
-                mtl_file,
-                "newmtl material\nKa 0.5 0.5 0.5\nKd 0.5 0.5 0.5\nKs 0.0 0.0 0.0\nd 0.7"
-            )?;
-        }
-    }
-
-    Ok(())
-}
+pub use crate::intravascular::to_object::to_obj;
+pub use crate::intravascular::to_object::write_mtl::create_mtl_for_contour_type;
 
 #[cfg(test)]
 mod entry_tests {
